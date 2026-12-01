@@ -94,17 +94,12 @@ export function renderTvSvg(menu: MenuState) {
   }
   return new XMLSerializer().serializeToString(document.documentElement);
 }
-// Keep the original artwork below the atmosphere, with all live text above it.
+// Keep all menu illustrations and live text above the atmosphere.
 export function tvTextLayer(svg: string) {
   const document = new DOMParser().parseFromString(svg, 'image/svg+xml');
-  const prune = (node: Element) => {
-    for (const child of [...node.children]) {
-      if (['defs', 'text', 'style', 'image'].includes(child.localName)) continue;
-      if (['g', 'svg', 'a'].includes(child.localName)) prune(child);
-      else child.remove();
-    }
-  };
-  prune(document.documentElement);
+  // Preserve every foreground illustration and label. Remove the full-page
+  // backgrounds so effects can show through empty space.
+  document.querySelectorAll('path[d="M0 0H794V1123H0Z"]').forEach((node) => node.remove());
   return new XMLSerializer().serializeToString(document.documentElement);
 }
 export default function TVMenu() {
@@ -173,7 +168,7 @@ export default function TVMenu() {
   const textSvg = useMemo(() => tvTextLayer(svg), [svg]);
   const backgroundSvg = useMemo(() => {
     const document = new DOMParser().parseFromString(svg, 'image/svg+xml');
-    document.querySelectorAll('text').forEach((node) => node.remove());
+    document.documentElement.innerHTML = '<rect width="100%" height="100%" fill="#fcfcfc"/>';
     return new XMLSerializer().serializeToString(document.documentElement);
   }, [svg]);
   useEffect(() => {

@@ -24,6 +24,8 @@ export type HolidaySettings = {
   holidayCalendar?: HolidayCalendar;
   holidayOffsetDays?: number;
   holidayOverrides?: Record<string, string>;
+  holidayDecorScale?: number;
+  holidaySantaScale?: number;
 };
 export type HolidayEvent = {
   id: HolidayId;
@@ -190,6 +192,9 @@ export function activeHolidays(settings: HolidaySettings, now = new Date()): Hol
 }
 export function validHolidaySettings(settings: HolidaySettings) {
   return (
+    [settings.holidayDecorScale, settings.holidaySantaScale].every(
+      (value) => value === undefined || (Number.isFinite(value) && value >= 25 && value <= 150),
+    ) &&
     (settings.holidayMode === undefined ||
       ['off', 'auto', ...Object.keys(holidayCatalog)].includes(settings.holidayMode)) &&
     (settings.holidayCalendar === undefined ||

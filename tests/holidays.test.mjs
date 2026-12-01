@@ -77,3 +77,9 @@ test('Holiday settings reject invalid dates and unsupported options while accept
   ])
     assert.equal(validHolidaySettings(invalid), false);
 });
+test('holiday sizes accept old menus and bounded owner controls', () => {
+  assert.ok(validHolidaySettings({ holidayMode: 'christmas' }));
+  assert.ok(validHolidaySettings({ holidayDecorScale: 25, holidaySantaScale: 150 }));
+  for (const n of [0, 151, NaN, '60', null])
+    assert.equal(validHolidaySettings({ holidaySantaScale: n }), false);
+});

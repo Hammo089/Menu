@@ -48,6 +48,8 @@ test('holiday controls preview a celebration and save calendar choices in the dr
   await expect(page.locator('.holiday-effect')).toHaveAttribute('data-holiday', 'ramadan');
   await page.getByRole('button', { name: 'إغلاق', exact: true }).click();
   await page.getByLabel('وضع الأعياد').selectOption('christmas');
+  await page.getByLabel('حجم زينة الأعياد').fill('80');
+  await page.getByLabel('حجم بابا نويل').fill('45');
   await page.getByLabel('التقويم المسيحي').selectOption('both');
   await page.getByLabel('تصحيح التواريخ الهجرية').selectOption('1');
   await expect(page.getByText('تعديلات غير منشورة', { exact: true })).toBeVisible();
@@ -216,4 +218,44 @@ test('TV loyalty QR opens public registration and atmosphere stays behind every 
     ).toBe(true);
     await page.screenshot({ path: `/tmp/blanco-tv-loyalty-${orientation}.png` });
   }
+});
+test('Christmas props scale with the portrait stage and every menu graphic stays above decorations', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await page.goto('/tv?managed=1&orientation=portrait&rotation=90');
+  await expect(page.locator('.tv-atmosphere')).toBeAttached();
+  await page.evaluate(async () => {
+    const { mountHolidayFixture } = await import('/tests/browser/holiday-fixture.tsx');
+    (window as any).__setDecor = mountHolidayFixture(document.querySelector('.tv-atmosphere')!);
+  });
+  await expect(page.locator('.christmas-santa')).toBeVisible();
+  const small = await page
+    .locator('.christmas-santa')
+    .evaluate((el) => parseFloat(getComputedStyle(el).width));
+  const stage = await page
+    .locator('.tv-stage')
+    .evaluate((el) => parseFloat(getComputedStyle(el).width));
+  expect(small / stage).toBeLessThan(0.15);
+  await page.evaluate(() => (window as any).__setDecor(120));
+  await expect
+    .poll(async () =>
+      page.locator('.christmas-santa').evaluate((el) => parseFloat(getComputedStyle(el).width)),
+    )
+    .toBeGreaterThan(small * 1.8);
+  const layers = await page.evaluate(() => {
+    const front = document.querySelector('.tv-text-layer')!,
+      effects = document.querySelector('.tv-atmosphere')!;
+    return {
+      above: Number(getComputedStyle(front).zIndex) > Number(getComputedStyle(effects).zIndex),
+      backgrounds: front.querySelectorAll('path[d="M0 0H794V1123H0Z"]').length,
+      graphics: front.querySelectorAll('path').length,
+      texts: front.querySelectorAll('text').length,
+    };
+  });
+  expect(layers.above).toBe(true);
+  expect(layers.backgrounds).toBe(0);
+  expect(layers.graphics).toBeGreaterThan(0);
+  expect(layers.texts).toBeGreaterThan(50);
+  await page.screenshot({ path: '/tmp/blanco-christmas-portrait.png' });
 });

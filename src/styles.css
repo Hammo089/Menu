@@ -3293,3 +3293,64 @@ html {
 .tv-controls[hidden] {
   display: none !important;
 }
+
+/* Decoration sizes are relative to their containing stage, never the TV viewport. */
+.tv-stage {
+  isolation: isolate;
+}
+.tv-stage > .tv-atmosphere {
+  isolation: isolate;
+  bottom: var(--tv-loyalty-space, 0%);
+}
+.tv-stage[data-loyalty-position='top'] > .tv-atmosphere {
+  top: var(--tv-loyalty-space, 0%);
+  bottom: 0;
+}
+.holiday-effect {
+  z-index: 0;
+}
+.holiday-ornament {
+  width: calc(12% * var(--holiday-size, 0.65));
+  height: calc(18% * var(--holiday-size, 0.65));
+}
+.christmas-santa,
+.holiday-preview-frame .christmas-santa {
+  width: calc(20% * var(--holiday-santa-size, 0.6));
+}
+.christmas-tree,
+.holiday-preview-frame .christmas-tree {
+  width: calc(20% * var(--holiday-size, 0.65));
+}
+.christmas-garland {
+  height: calc(11px * var(--holiday-size, 0.65));
+}
+.christmas-snow {
+  width: calc(5px * var(--holiday-size, 0.65));
+  height: calc(5px * var(--holiday-size, 0.65));
+}
+.halloween-pumpkin,
+.holiday-preview-frame .halloween-pumpkin {
+  width: calc(19% * var(--holiday-size, 0.65));
+}
+.pumpkin-right {
+  width: calc(16% * var(--holiday-size, 0.65));
+}
+.halloween-bat-flight,
+.holiday-preview-frame .halloween-bat-flight {
+  width: calc(8% * var(--holiday-size, 0.65));
+}
+.halloween-bat-flight.bat-1 {
+  width: calc(6% * var(--holiday-size, 0.65));
+}
+
+.holiday-greeting {
+  font-size: calc(26px * var(--holiday-size, 0.65));
+}
+.holiday-lights > i {
+  width: calc(6px * var(--holiday-size, 0.65));
+  height: calc(6px * var(--holiday-size, 0.65));
+}
+.holiday-evergreen .holiday-lights > i {
+  width: calc(7px * var(--holiday-size, 0.65));
+  height: calc(7px * var(--holiday-size, 0.65));
+}

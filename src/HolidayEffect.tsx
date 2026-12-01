@@ -115,7 +115,17 @@ export function HolidayDecor({ settings }: { settings: HolidaySettings }) {
   const christmas = event.id === 'christmas';
   const halloween = event.id === 'halloween';
   return (
-    <div className={`holiday-effect holiday-${theme}`} data-holiday={event.id} aria-hidden="true">
+    <div
+      className={`holiday-effect holiday-${theme}`}
+      data-holiday={event.id}
+      style={
+        {
+          '--holiday-size': (settings.holidayDecorScale ?? 65) / 100,
+          '--holiday-santa-size': (settings.holidaySantaScale ?? 60) / 100,
+        } as CSSProperties
+      }
+      aria-hidden="true"
+    >
       {halloween ? (
         <div className="halloween-edge-glow" />
       ) : (

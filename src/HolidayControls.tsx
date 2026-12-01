@@ -54,6 +54,34 @@ export default function HolidayControls({
         </select>
       </label>
       <label>
+        {l('حجم زينة الأعياد', 'Taille des décorations')} — {settings.holidayDecorScale ?? 65}%
+        <input
+          type="range"
+          min={25}
+          max={150}
+          step={5}
+          value={settings.holidayDecorScale ?? 65}
+          onChange={(e) => onChange({ holidayDecorScale: Number(e.target.value) })}
+        />
+      </label>
+      <label>
+        {l('حجم بابا نويل', 'Taille du Père Noël')} — {settings.holidaySantaScale ?? 60}%
+        <input
+          type="range"
+          min={25}
+          max={150}
+          step={5}
+          value={settings.holidaySantaScale ?? 60}
+          onChange={(e) => onChange({ holidaySantaScale: Number(e.target.value) })}
+        />
+      </label>
+      <p>
+        {l(
+          'الزينة تبقى دائماً خلف المنيو والأسعار. الأحجام تتناسب مع مساحة الشاشة، والتعديل يُطبّق بعد نشر التعديلات.',
+          'Les décorations restent toujours derrière la carte et les prix. Leur taille suit l’écran. Publiez les modifications pour les appliquer.',
+        )}
+      </p>
+      <label>
         {l('التقويم المسيحي', 'Calendrier chrétien')}
         <select
           value={settings.holidayCalendar ?? 'both'}
@@ -182,7 +210,7 @@ export default function HolidayControls({
             <div className="holiday-preview-brand">
               Blanco<small>{holidayCatalog[preview][lang === 'ar' ? 0 : 1]}</small>
             </div>
-            <HolidayDecor settings={{ holidayMode: preview }} />
+            <HolidayDecor settings={{ ...settings, holidayMode: preview }} />
           </div>
         </div>
       )}
