@@ -101,9 +101,9 @@ export async function rpc(action: string, payload: Record<string, unknown> = {})
   return data as Result;
 }
 export const date = (value: string, language: 'ar' | 'fr' = 'fr') =>
-  new Intl.DateTimeFormat(language === 'ar' ? 'ar-FR' : 'fr-FR', {
-    day: 'numeric',
-    month: 'short',
+  new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
     year: 'numeric',
     timeZone: 'Europe/Paris',
   }).format(new Date(value));

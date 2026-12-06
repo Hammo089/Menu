@@ -3354,3 +3354,11 @@ html {
   width: calc(7px * var(--holiday-size, 0.65));
   height: calc(7px * var(--holiday-size, 0.65));
 }
+
+.holiday-date-list .holiday-date-entry {
+  flex: 1;
+  min-width: 0;
+}
+.holiday-date-list .hr-date-field {
+  margin-top: 8px;
+}

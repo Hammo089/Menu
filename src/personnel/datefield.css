@@ -1,0 +1,37 @@
+.hr-date-field {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.hr-date-field legend {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 7px;
+}
+.hr-date-parts {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.hr-date-parts > span {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+.hr-date-parts select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 5px;
+}
+.hr-date-parts b {
+  font-weight: 400;
+  opacity: 0.6;
+}
+.hr-date-field small {
+  display: block;
+  color: #63705e;
+  margin-top: 6px;
+}

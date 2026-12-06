@@ -1,5 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
-import { storageGet, storageSet } from './lib';
+import { createContext, useContext, type ReactNode } from 'react';
 export const arabic: Record<string, string> = {
   'Blanco — Gestion fidélité': 'Blanco — إدارة الولاء',
   'Le service fidélité n’est pas configuré.': 'خدمة الولاء غير مهيأة.',
@@ -264,13 +263,8 @@ const Language = createContext({
   t: (s: string, ...v: (string | number)[]) => translate(s, 'fr', ...v),
 });
 export function LoyaltyLanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLanguage] = useState<'ar' | 'fr'>(() =>
-    storageGet('blanco-loyalty-admin-language') === 'ar' ? 'ar' : 'fr',
-  );
-  const setLang = (value: 'ar' | 'fr') => {
-    setLanguage(value);
-    storageSet('blanco-loyalty-admin-language', value);
-  };
+  const lang: 'ar' | 'fr' = 'fr';
+  const setLang = (_value: 'ar' | 'fr') => {};
   return (
     <Language.Provider
       value={{ lang, setLang, t: (s, ...values) => translate(s, lang, ...values) }}

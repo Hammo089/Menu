@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Eye, X } from 'lucide-react';
 import { holidayCatalog, holidaySchedule, parisDate, addDays, type HolidayId } from './holidays';
+import DateField from './personnel/DateField';
 import { HolidayDecor } from './HolidayEffect';
 import type { Settings, Language } from './types';
 export default function HolidayControls({
@@ -132,7 +133,7 @@ export default function HolidayControls({
             addDays(e.date, e.tradition === 'islamic' ? (settings.holidayOffsetDays ?? 0) : 0);
           return (
             <div key={e.key}>
-              <label>
+              <div className="holiday-date-entry">
                 {holidayCatalog[e.id][lang === 'ar' ? 0 : 1]}
                 <small>
                   {e.tradition === 'western'
@@ -143,21 +144,18 @@ export default function HolidayControls({
                         ? l('هجري — تقديري', 'Hégirien — prévisionnel')
                         : ''}
                 </small>
-                <input
-                  type="date"
-                  aria-label={`${holidayCatalog[e.id][lang === 'ar' ? 0 : 1]} ${e.tradition}`}
+                <DateField
+                  label={`${holidayCatalog[e.id][1]} ${e.tradition === 'western' ? 'Occidental' : e.tradition === 'eastern' ? 'Oriental' : ''}`}
                   value={date}
-                  onChange={(event) => {
-                    if (event.target.value)
+                  required
+                  onChange={(value) => {
+                    if (value)
                       onChange({
-                        holidayOverrides: {
-                          ...settings.holidayOverrides,
-                          [e.key]: event.target.value,
-                        },
+                        holidayOverrides: { ...settings.holidayOverrides, [e.key]: value },
                       });
                   }}
                 />
-              </label>
+              </div>
               <button
                 type="button"
                 className="icon-button"

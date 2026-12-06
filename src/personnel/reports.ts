@@ -2,26 +2,39 @@ import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { strToU8, zipSync } from 'fflate';
 import {
-  dates,
+  rangeDates,
+  reportPeriod,
+  frenchDate,
   decimal,
   fullName,
   hm,
   holidays,
   kinds,
-  totals,
+  periodTotals,
   allocations,
   type Report,
 } from './core';
 export function reportRows(report: Report) {
   const { snapshot: s } = report,
-    holiday = holidays(+s.month.slice(0, 4)),
-    sum = totals(s.days, s.month);
-  return dates(s.month).map((date) => {
-    const day = s.days.find((x) => x.work_date === date),
+    period = reportPeriod(report),
+    holiday = Object.assign(
+      {},
+      ...Array.from({ length: +period.end.slice(0, 4) - +period.start.slice(0, 4) + 1 }, (_, i) =>
+        holidays(+period.start.slice(0, 4) + i),
+      ),
+    ),
+    sum = periodTotals(s.days, period.start, period.end);
+  const byDate = new Map(s.days.map((d) => [d.work_date, d]));
+  const carriedByDate = new Map<string, typeof s.days>();
+  for (const day of s.days)
+    for (const date of new Set(allocations(day).map((a) => a.date))) {
+      if (date !== day.work_date)
+        carriedByDate.set(date, [...(carriedByDate.get(date) || []), day]);
+    }
+  return rangeDates(period.start, period.end).map((date) => {
+    const day = byDate.get(date),
       h = day?.approved;
-    const carries = s.days.filter(
-      (d) => d.work_date !== date && allocations(d).some((a) => a.date === date),
-    );
+    const carries = carriedByDate.get(date) || [];
     const worked = sum.byDay[date] || 0,
       carry = carries[0]?.approved;
     const carryPause = !!carry?.breakEnd && carry.breakEnd < carry.arrival;
@@ -38,7 +51,7 @@ export function reportRows(report: Report) {
       h?.note || '',
       ...carries.map(
         (d) =>
-          `Report du poste du ${d.work_date} : ${d.approved!.arrival}–${d.approved!.departure} (+1j)${d.approved!.breakStart ? ', pause ' + d.approved!.breakStart + '–' + d.approved!.breakEnd : ''}.`,
+          `Report du poste du ${frenchDate(d.work_date)} : ${d.approved!.arrival}–${d.approved!.departure} (+1j)${d.approved!.breakStart ? ', pause ' + d.approved!.breakStart + '–' + d.approved!.breakEnd : ''}.`,
       ),
       h?.overnight
         ? 'La colonne Travail est ventilée sur la date réelle ; la plage continue le lendemain.'
@@ -47,7 +60,7 @@ export function reportRows(report: Report) {
       .filter(Boolean)
       .join(' ');
     return [
-      date,
+      frenchDate(date),
       new Intl.DateTimeFormat('fr-FR', { weekday: 'long', timeZone: 'UTC' }).format(
         new Date(date + 'T12:00Z'),
       ),
@@ -74,7 +87,9 @@ const clean = (s: unknown) =>
     .trim();
 export async function pdf(report: Report) {
   const doc = await PDFDocument.create();
-  doc.setTitle('Blanco — Relevé mensuel');
+  doc.setTitle('Blanco — Relevé des heures validées');
+  const period = reportPeriod(report),
+    periodLabel = `Du ${frenchDate(period.start)} au ${frenchDate(period.end)}`;
   doc.setCreationDate(new Date(report.snapshot.generatedAt));
   doc.setModificationDate(new Date(report.snapshot.generatedAt));
   doc.registerFontkit(fontkit);
@@ -98,7 +113,7 @@ export async function pdf(report: Report) {
       y = 795;
       page.drawText(
         fontSafe(
-          `BLANCO · ${fullName(report.snapshot.employee)} · ${report.snapshot.month} · v${report.version}`,
+          `BLANCO · ${fullName(report.snapshot.employee)} · ${periodLabel} · v${report.version}`,
         ).slice(0, 110),
         { x: 40, y, size: 8, font: normal, color: rgb(0.3, 0.4, 0.3) },
       );
@@ -128,23 +143,17 @@ export async function pdf(report: Report) {
   line('BLANCO', 29, true);
   line('COFFEE & MORE · GRENOBLE', 9);
   y -= 12;
-  line('RELEVÉ MENSUEL DES HEURES VALIDÉES', 15, true);
-  line(
-    new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
-      new Date(report.snapshot.month + '-01T12:00Z'),
-    ),
-    13,
-    true,
-  );
+  line('RELEVÉ DES HEURES VALIDÉES', 15, true);
+  line(periodLabel, 13, true);
   const s = report.snapshot,
     e = s.employee,
-    t = totals(s.days, s.month);
+    t = periodTotals(s.days, period.start, period.end);
   line(fullName(e), 14, true);
   if (e.profile?.address) wrap(e.profile.address);
   if (e.profile?.phone || e.profile?.email)
     wrap([e.profile.phone, e.profile.email].filter(Boolean).join(' · '));
   wrap(
-    `Contrat : ${e.profile?.contractType || 'Non renseigné'} · ${e.weekly_hours || 'Non renseigné'} h/semaine · Début : ${e.profile?.contractStart || '—'} · Fin : ${e.profile?.contractEnd || '—'}`,
+    `Contrat : ${e.profile?.contractType || 'Non renseigné'} · ${e.weekly_hours || 'Non renseigné'} h/semaine · Début : ${frenchDate(e.profile?.contractStart || '')} · Fin : ${frenchDate(e.profile?.contractEnd || '')}`,
   );
   line(
     `Version ${report.version} · Généré le ${new Date(s.generatedAt).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}`,
@@ -160,8 +169,8 @@ export async function pdf(report: Report) {
   function tableHeader() {
     page.drawRectangle({ x: 38, y: y - 5, width: 519, height: 20, color: rgb(0.9, 0.94, 0.87) });
     [
-      ['Date', 40, 38],
-      ['Jour', 82, 66],
+      ['Date', 40, 55],
+      ['Jour', 99, 49],
       ['Statut', 152, 87],
       ['Arrivée', 243, 47],
       ['Pause', 295, 84],
@@ -181,11 +190,11 @@ export async function pdf(report: Report) {
       }
       tableHeader();
     }
-    const date = String(row[0]).slice(8) + '/' + String(row[0]).slice(5, 7);
+    const date = row[0];
     if (rowIndex % 2 === 1)
       page.drawRectangle({ x: 38, y: y - 4, width: 519, height: 15, color: rgb(0.97, 0.98, 0.95) });
-    cell(date, 40, 38);
-    cell(row[1], 82, 66);
+    cell(date, 40, 55);
+    cell(row[1], 99, 49);
     cell(String(row[3]).replace('Absence non rémunérée', 'Abs. non rémunérée'), 152, 87);
     cell(row[4] || '—', 243, 47);
     cell(row[5] ? row[5] + '–' + row[6] : '—', 295, 84);
@@ -197,19 +206,19 @@ export async function pdf(report: Report) {
     if (row[10]) wrap('Remarque : ' + row[10], 105);
   }
   y -= 12;
-  line(`TOTAL RÉEL DU MOIS : ${hm(t.minutes)} / ${decimal(t.minutes)} h`, 13, true);
-  line(`Jours travaillés : ${t.worked} · Pauses réelles du mois : ${hm(t.pauses)}`, 9);
+  line(`TOTAL RÉEL DE LA PÉRIODE : ${hm(t.minutes)} / ${decimal(t.minutes)} h`, 13, true);
+  line(`Jours travaillés : ${t.worked} · Pauses réelles de la période : ${hm(t.pauses)}`, 9);
   for (const [kind, n] of Object.entries(t.absences))
     line(`${kinds[kind as keyof typeof kinds]} : ${n} jour(s)`, 9);
   for (const [week, minutes] of Object.entries(t.weeks).sort())
-    line(`Semaine du ${week} : ${hm(minutes)} (${decimal(minutes)} h)`, 8);
-  if (e.weekly_hours) {
+    line(`Semaine du ${frenchDate(week)} : ${hm(minutes)} (${decimal(minutes)} h)`, 8);
+  if (e.weekly_hours && !s.startDate) {
     const reference = (e.weekly_hours * 52) / 12;
     line(`Référence moyenne contractuelle : ${reference.toFixed(2).replace('.', ',')} h/mois`, 9);
     line(`Écart indicatif : ${(t.minutes / 60 - reference).toFixed(2).replace('.', ',')} h`, 9);
   }
   wrap(
-    'Heures ventilées à la date réelle, y compris les passages de minuit et les changements d’heure Europe/Paris. Les semaines affichées sont complètes lorsque des heures sont enregistrées dans les mois voisins.',
+    'Heures ventilées à la date réelle, y compris les passages de minuit et les changements d’heure Europe/Paris. Les totaux hebdomadaires sont limités à la période sélectionnée.',
   );
   wrap(
     'Seules les heures approuvées sont incluses. Un jour sans saisie reste non déclaré. Les absences ne sont pas comptées comme travail. Aucun calcul automatique de majoration ou d’heures supplémentaires ; validation par le cabinet comptable.',
@@ -233,11 +242,12 @@ const xml = (v: unknown) =>
     .replace(/"/g, '&quot;')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 export function excel(report: Report) {
-  const t = totals(report.snapshot.days, report.snapshot.month);
+  const period = reportPeriod(report),
+    t = periodTotals(report.snapshot.days, period.start, period.end);
   const rows: unknown[][] = [
     [
       'BLANCO — ' + fullName(report.snapshot.employee),
-      report.snapshot.month,
+      `Du ${frenchDate(period.start)} au ${frenchDate(period.end)}`,
       'Version ' + report.version,
     ],
     [
@@ -255,10 +265,12 @@ export function excel(report: Report) {
     ],
     ...reportRows(report),
     [],
-    ['Total réel du mois', hm(t.minutes), t.minutes / 60],
+    ['Total réel de la période', hm(t.minutes), t.minutes / 60],
     ['Pauses', hm(t.pauses)],
     ['Les écarts ne sont pas automatiquement des heures supplémentaires.'],
-    ['Les heures traversant minuit sont ventilées dans les totaux au mois réel.'],
+    [
+      'Les heures traversant minuit sont ventilées à la date réelle et limitées à la période choisie.',
+    ],
   ];
   return spreadsheet(rows);
 }

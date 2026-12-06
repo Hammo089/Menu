@@ -670,3 +670,41 @@
     grid-template-columns: 1fr;
   }
 }
+
+.hr-copy-week {
+  margin: 18px 0;
+  padding: 16px;
+  border: 1px solid #dfe5d7;
+  border-radius: 14px;
+}
+.hr-copy-week summary {
+  cursor: pointer;
+  margin-bottom: 12px;
+}
+.hr-report-employees {
+  border: 1px solid #dfe5d7;
+  border-radius: 14px;
+  margin: 20px 0;
+  padding: 16px;
+}
+.hr-plan-reference {
+  background: #edf2e5;
+  border-left: 4px solid #718e5a;
+  padding: 16px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.hr-plan-reference small {
+  display: block;
+  margin-top: 10px;
+}
+.hr-reports + .hr-card {
+  margin-top: 20px;
+}
+.hr-app button:disabled {
+  cursor: wait;
+}
+.hr-date-field .hr-text-button {
+  font-size: 11px;
+  padding: 4px;
+}

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Download, Monitor, ArrowLeft } from 'lucide-react';
 import './downloads.css';
 export default function Downloads() {
-  const [fr, setFr] = useState(false);
+  const fr = true;
   const t = (ar: string, french: string) => (fr ? french : ar);
   useEffect(() => {
     document.title = 'Blanco TV — Téléchargements';
@@ -13,9 +13,6 @@ export default function Downloads() {
         <a href="/admin/screens">
           Blanco<span>COFFEE & MORE</span>
         </a>
-        <button type="button" onClick={() => setFr(!fr)}>
-          {fr ? 'العربية' : 'Français'}
-        </button>
       </header>
       <section className="tv-download-intro">
         <span>BLANCO TV</span>

@@ -43,6 +43,8 @@ export type Report = {
     generatedAt: string;
     month: string;
     version: number;
+    startDate?: string;
+    endDate?: string;
   };
   file_path?: string;
 };
@@ -64,6 +66,28 @@ export const emptyHours = (): Hours => ({
   note: '',
 });
 export const iso = (d: Date) => d.toISOString().slice(0, 10);
+export const frenchDate = (date: string) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.split('-').reverse().join('/') : date || '—';
+const weekdayFormat = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', timeZone: 'UTC' });
+export const dateLabel = (date: string) =>
+  `${weekdayFormat.format(new Date(date + 'T12:00Z'))} ${frenchDate(date)}`;
+export const frenchMonth = (month: string) =>
+  new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
+    new Date(month + '-01T12:00Z'),
+  );
+export function rangeDates(start: string, end: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start)
+    throw new Error('Choisissez une période valide (Du / Au).');
+  const count =
+    Math.round((Date.parse(end + 'T12:00Z') - Date.parse(start + 'T12:00Z')) / 86400000) + 1;
+  if (!Number.isFinite(count) || count > 3660)
+    throw new Error('Choisissez une période de dix ans maximum.');
+  return Array.from({ length: count }, (_, n) => addDays(start, n));
+}
+export const reportPeriod = (report: Report) => ({
+  start: report.snapshot.startDate || report.snapshot.month + '-01',
+  end: report.snapshot.endDate || dates(report.snapshot.month).at(-1)!,
+});
 export function addDays(date: string, n: number) {
   const d = new Date(date + 'T12:00:00Z');
   d.setUTCDate(d.getUTCDate() + n);
@@ -82,22 +106,23 @@ export const hm = (m: number) =>
   `${Math.floor(Math.abs(m) / 60)} h ${String(Math.round(Math.abs(m)) % 60).padStart(2, '0')}`;
 export const decimal = (m: number) =>
   (m / 60).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const parisClockFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Paris',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+const parisDateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' });
 export function parisInstant(date: string, time: string, offset = 0) {
   if (!/^\d{2}:\d{2}$/.test(time)) throw new Error('Complétez les horaires.');
   const day = addDays(date, offset),
     nominal = Date.parse(day + 'T' + time + ':00Z');
-  const format = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Europe/Paris',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
   const candidates = [60, 120]
     .map((n) => nominal - n * 60000)
-    .filter((t) => format.format(new Date(t)).replace(' ', 'T') === day + 'T' + time);
+    .filter((t) => parisClockFormat.format(new Date(t)).replace(' ', 'T') === day + 'T' + time);
   if (!candidates.length)
     throw new Error('Heure inexistante lors du changement d’heure. Choisissez une autre heure.');
   return Math.max(...candidates);
@@ -152,9 +177,7 @@ export function allocations(day: Day) {
   for (const [a, b] of breaks) {
     let t = a;
     while (t < b) {
-      const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(
-        new Date(t),
-      );
+      const date = parisDateFormat.format(new Date(t));
       const midnight = parisInstant(addDays(date, 1), '00:00');
       const end = Math.min(midnight, b);
       result.push({ date, minutes: (end - t) / 60000 });
@@ -164,24 +187,32 @@ export function allocations(day: Day) {
   return result;
 }
 export function totals(days: Day[], month: string) {
+  return periodTotals(days, month + '-01', dates(month).at(-1)!, true);
+}
+export function periodTotals(days: Day[], start: string, end: string, fullWeeks = false) {
   const weeks: Record<string, number> = {},
     byDay: Record<string, number> = {},
     absences: Record<string, number> = {};
-  const visibleWeeks = new Set(dates(month).map(monday));
+  const visibleWeeks = new Set(rangeDates(start, end).map(monday));
   let minutes = 0,
     pauses = 0;
   for (const day of days) {
     for (const a of allocations(day)) {
       const week = monday(a.date);
-      if (visibleWeeks.has(week)) weeks[week] = (weeks[week] || 0) + a.minutes;
-      if (a.date.startsWith(month)) {
+      if (visibleWeeks.has(week) && (fullWeeks || (a.date >= start && a.date <= end)))
+        weeks[week] = (weeks[week] || 0) + a.minutes;
+      if (a.date >= start && a.date <= end) {
         minutes += a.minutes;
         byDay[a.date] = (byDay[a.date] || 0) + a.minutes;
       }
     }
-    if (day.work_date.startsWith(month) && day.approved) {
-      if (day.approved.kind === 'work') {
-      } else absences[day.approved.kind] = (absences[day.approved.kind] || 0) + 1;
+    if (
+      day.work_date >= start &&
+      day.work_date <= end &&
+      day.approved?.kind !== 'work' &&
+      day.approved
+    ) {
+      absences[day.approved.kind] = (absences[day.approved.kind] || 0) + 1;
     }
   }
   for (const day of days) {
@@ -189,13 +220,11 @@ export function totals(days: Day[], month: string) {
     const h = calculate(day.work_date, day.approved);
     if (!h.breakStartUtc || !h.breakEndUtc) continue;
     let t = Date.parse(h.breakStartUtc),
-      end = Date.parse(h.breakEndUtc);
-    while (t < end) {
-      const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(
-        new Date(t),
-      );
-      const boundary = Math.min(end, parisInstant(addDays(date, 1), '00:00'));
-      if (date.startsWith(month)) pauses += (boundary - t) / 60000;
+      breakEndInstant = Date.parse(h.breakEndUtc);
+    while (t < breakEndInstant) {
+      const date = parisDateFormat.format(new Date(t));
+      const boundary = Math.min(breakEndInstant, parisInstant(addDays(date, 1), '00:00'));
+      if (date >= start && date <= end) pauses += (boundary - t) / 60000;
       t = boundary;
     }
   }

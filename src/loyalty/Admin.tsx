@@ -53,7 +53,7 @@ function restoredOperation(): PendingOperation | null {
 }
 
 function LoyaltyAdminContent() {
-  const { t, lang, setLang } = useLoyaltyLanguage();
+  const { t, lang } = useLoyaltyLanguage();
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -253,18 +253,6 @@ function LoyaltyAdminContent() {
           Blanco<span>{t('ESPACE FIDÉLITÉ')}</span>
         </a>
         <div className="loy-actions">
-          <div
-            className="loy-language-switch"
-            role="group"
-            aria-label={lang === 'ar' ? 'لغة لوحة الإدارة' : 'Langue de gestion'}
-          >
-            <button className={lang === 'ar' ? 'active' : ''} onClick={() => setLang('ar')}>
-              عربي
-            </button>
-            <button className={lang === 'fr' ? 'active' : ''} onClick={() => setLang('fr')}>
-              FR
-            </button>
-          </div>
           <a href="/admin" className="loy-link">
             <ArrowLeft size={15} /> {t('Gestion du menu')}{' '}
           </a>

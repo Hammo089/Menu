@@ -1,22 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, Download, Plus, Users, LogOut, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../lib';
-import { personnel, randomKey, download } from './api';
+import { personnel, planningPeriod, randomKey, download } from './api';
 import { Calendar, MonthPicker } from './Calendar';
 import DayEditor from './DayEditor';
 import Profile from './Profile';
 import WeeklyPlanner from './WeeklyPlanner';
+import Reports from './Reports';
+import { clearPersonnelDrafts, type Flush } from './drafts';
+import type { PlanDay } from './planning';
 import Access from './Access';
 import Absence from './Absence';
 import {
   decimal,
+  frenchDate,
+  dates,
   fullName,
   hm,
   totals,
   allocations,
   type Day,
   type Employee,
-  type Report,
 } from './core';
 import './personnel.css';
 type Audit = {
@@ -77,13 +81,17 @@ export default function PersonnelApp() {
     [newEmployee, setNewEmployee] = useState(false);
   const [tab, setTab] = useState('hours'),
     [audit, setAudit] = useState<Audit[]>([]),
-    [reports, setReports] = useState<Report[]>([]),
+    [plannedDays, setPlannedDays] = useState<PlanDay[]>([]),
     [documents, setDocuments] = useState<Document[]>([]),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false),
     [editorEpoch, setEditorEpoch] = useState(0);
+  const flush = useRef<Flush | null>(null);
+  const registerFlush = useCallback((value: Flush | null) => {
+    flush.current = value;
+  }, []);
   const scope = useRef(0),
     dashboardNumber = useRef(0),
     loadNumber = useRef(0),
@@ -122,7 +130,7 @@ export default function PersonnelApp() {
         setDays([]);
         setAllDays([]);
         setAudit([]);
-        setReports([]);
+        setPlannedDays([]);
         setDocuments([]);
         setSelected('');
         setNewEmployee(false);
@@ -184,16 +192,25 @@ export default function PersonnelApp() {
       auth = scope.current;
     setLoading(true);
     try {
-      const r = await personnel(employeeMode ? 'employee_month' : 'month', {
-        month,
-        employeeId: selected,
-        session,
-      });
+      const [r, plan] = await Promise.all([
+        personnel(employeeMode ? 'employee_month' : 'month', {
+          month,
+          employeeId: selected,
+          session,
+        }),
+        employeeMode
+          ? Promise.resolve({ plans: [] })
+          : planningPeriod('get', {
+              employeeId: selected,
+              startDate: month + '-01',
+              endDate: dates(month).at(-1),
+            }).catch(() => ({ plans: [] })),
+      ]);
       if (ticket !== loadNumber.current || auth !== scope.current) return;
       setDays(r.days);
       setEmployee(r.employee);
       setAudit(r.audit || []);
-      setReports(r.reports || []);
+      setPlannedDays(plan.plans.flatMap((w: { days: PlanDay[] }) => w.days));
       setDocuments(r.documents || []);
       setError('');
     } catch (e) {
@@ -218,21 +235,32 @@ export default function PersonnelApp() {
     setDays([]);
     setEmployee(null);
     setAudit([]);
-    setReports([]);
+    setPlannedDays([]);
     setDocuments([]);
     if (employeeMode ? !!session : !!signed && !!selected) void loadMonth();
   }, [employeeMode, signed, session, selected, month, authEpoch]);
-  function canLeave() {
-    if (dirty.current || busy || loading) {
-      setNotice(
-        'Attendez la sauvegarde du brouillon ou enregistrez la journée avant de changer de page.',
-      );
+  async function canLeave() {
+    if (busy || loading) {
+      setNotice('Veuillez patienter pendant le chargement ou l’enregistrement.');
       return false;
+    }
+    if (dirty.current) {
+      if (!flush.current) {
+        setNotice('Enregistrez la fiche avant de changer de page.');
+        return false;
+      }
+      setNotice('Sauvegarde du brouillon avant de changer de page…');
+      if (!(await flush.current())) {
+        setNotice(
+          'La sauvegarde n’est pas confirmée. Votre saisie est conservée ; corrigez l’erreur ou réessayez.',
+        );
+        return false;
+      }
     }
     return true;
   }
-  function chooseMonth(value: string) {
-    if (!canLeave()) return;
+  async function chooseMonth(value: string) {
+    if (!(await canLeave())) return;
     setMonth(value);
     setDate(value === today().slice(0, 7) ? today() : value + '-01');
     setNotice('');
@@ -268,6 +296,7 @@ export default function PersonnelApp() {
     }
   }
   async function logout() {
+    clearPersonnelDrafts();
     scope.current++;
     loadNumber.current++;
     if (employeeMode) {
@@ -283,96 +312,35 @@ export default function PersonnelApp() {
       }
     } else await supabase?.auth.signOut();
   }
-  async function reportBlob(r: Report) {
-    if (r.file_path) {
-      const { data, error: e } = await supabase!.storage
-        .from('personnel-documents')
-        .download(r.file_path);
-      if (!e && data) return data;
-    }
-    const { pdf } = await import('./reports');
-    const blob = await pdf(r);
-    const path = r.snapshot.employee.id + '/' + r.id + '.pdf';
-    const result = await supabase!.storage
-      .from('personnel-documents')
-      .upload(path, blob, { contentType: 'application/pdf', upsert: false });
-    if (result.error && String(result.error.statusCode) !== '409')
-      throw new Error(
-        'Relevé archivé, mais le PDF n’a pas pu être sauvegardé : ' + result.error.message,
-      );
-    await personnel('report_file', { reportId: r.id, path });
-    return blob;
-  }
-  async function generate(id = selected, format = 'pdf') {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const { report: r } = await personnel('report_create', {
-        employeeId: id,
-        month,
-        requestId: crypto.randomUUID(),
-      });
-      const name = `Blanco-${fullName(r.snapshot.employee)}-${month}-v${r.version}`;
-      if (format === 'xlsx') {
-        const { excel } = await import('./reports');
-        download(excel(r), name + '.xlsx');
-        await reportBlob(r);
-      } else download(await reportBlob(r), name + '.pdf');
-      setNotice('Relevé définitif archivé. Les versions précédentes sont conservées.');
-      await loadMonth();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function generateAll() {
-    if (
-      !confirm(
-        'Générer les relevés des employés actifs pour ' +
-          month +
-          ' ? Toutes les propositions doivent être traitées.',
-      )
-    )
-      return;
-    setBusy(true);
-    setError('');
-    try {
-      const { zipSync } = await import('fflate');
-      const files: Record<string, Uint8Array> = {};
-      for (const e of employees.filter((e) => e.active)) {
-        const { report: r } = await personnel('report_create', {
-          employeeId: e.id,
-          month,
-          requestId: crypto.randomUUID(),
-        });
-        files[`Blanco-${fullName(e).replace(/[\\/]/g, '-')}-${month}-v${r.version}.pdf`] =
-          new Uint8Array(await (await reportBlob(r)).arrayBuffer());
-      }
-      download(
-        new Blob([new Uint8Array(zipSync(files))], { type: 'application/zip' }),
-        `Blanco-releves-${month}.zip`,
-      );
-      setNotice('Les relevés ont été archivés et regroupés dans un ZIP.');
-      await loadMonth();
-    } catch (e) {
-      setError(
-        (e as Error).message + ' Les relevés déjà générés restent accessibles dans les archives.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
   const authorized = employeeMode ? !!session : signed === true,
-    summary = totals(days, month),
+    summary = useMemo(() => totals(days, month), [days, month]),
     pending = days.filter(
       (d) => d.work_date.startsWith(month) && d.proposal_state === 'pending',
     ).length;
+  const employeeTotals = useMemo(
+    () =>
+      new Map(
+        employees.map((e) => [
+          e.id,
+          totals(
+            allDays.filter((d) => d.employee_id === e.id),
+            month,
+          ),
+        ]),
+      ),
+    [employees, allDays, month],
+  );
   return (
-    <div className="hr-app">
+    <div className="hr-app" lang="fr" dir="ltr">
       <header className="hr-header">
-        <a className="hr-brand" href={employeeMode ? '/equipe' : '/admin'}>
+        <a
+          className="hr-brand"
+          href={employeeMode ? '/equipe' : '/admin'}
+          onClick={async (e) => {
+            e.preventDefault();
+            if (await canLeave()) location.assign(employeeMode ? '/equipe' : '/admin');
+          }}
+        >
           Blanco<span>COFFEE & MORE</span>
         </a>
         <span className="hr-header-caption">
@@ -383,6 +351,10 @@ export default function PersonnelApp() {
             type="button"
             aria-label="Déconnexion"
             onClick={() => {
+              if (busy) {
+                setNotice('Attendez la fin de l’enregistrement avant la déconnexion.');
+                return;
+              }
               if (
                 dirty.current &&
                 !confirm(
@@ -500,7 +472,9 @@ export default function PersonnelApp() {
                   : 'Déclarez, vérifiez et préparez les relevés de votre équipe.'}
               </p>
             </div>
-            {tab !== 'planning' && <MonthPicker month={month} onChange={chooseMonth} />}
+            {!['planning', 'reports'].includes(tab) && (
+              <MonthPicker disabled={busy || loading} month={month} onChange={chooseMonth} />
+            )}
           </div>
           {error && (
             <p role="alert" className="hr-error">
@@ -518,8 +492,8 @@ export default function PersonnelApp() {
                 <button
                   type="button"
                   className="hr-primary"
-                  onClick={() => {
-                    if (canLeave()) {
+                  onClick={async () => {
+                    if (await canLeave()) {
                       setNewEmployee(true);
                       setTab('profile');
                     }
@@ -528,14 +502,24 @@ export default function PersonnelApp() {
                   <Plus size={17} />
                   Ajouter un employé
                 </button>
-                <button type="button" disabled={busy} onClick={() => void generateAll()}>
+                <button
+                  type="button"
+                  disabled={busy || !employees.length}
+                  onClick={async () => {
+                    if (await canLeave()) {
+                      setNewEmployee(false);
+                      setTab('reports');
+                    }
+                  }}
+                >
                   <Download size={17} />
-                  Tous les relevés du mois
+                  Rapports comptables
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={async () => {
+                    if (!(await canLeave())) return;
                     setBusy(true);
                     try {
                       download(
@@ -566,10 +550,7 @@ export default function PersonnelApp() {
                 {employees
                   .filter((e) => archived || e.active)
                   .map((e) => {
-                    const total = totals(
-                      allDays.filter((d) => d.employee_id === e.id),
-                      month,
-                    );
+                    const total = employeeTotals.get(e.id)!;
                     const waiting = allDays.filter(
                       (d) =>
                         d.employee_id === e.id &&
@@ -581,8 +562,8 @@ export default function PersonnelApp() {
                         type="button"
                         key={e.id}
                         className={selected === e.id && !newEmployee ? 'selected' : ''}
-                        onClick={() => {
-                          if (canLeave()) {
+                        onClick={async () => {
+                          if (await canLeave()) {
                             setSelected(e.id);
                             setNewEmployee(false);
                             setTab('hours');
@@ -609,7 +590,11 @@ export default function PersonnelApp() {
             <Profile
               key="new"
               employee={blankEmployee()}
+              onDirty={(v) => {
+                dirty.current = v;
+              }}
               onSaved={(created) => {
+                dirty.current = false;
                 setNotice('Fiche enregistrée.');
                 setSelected(created.id);
                 setNewEmployee(false);
@@ -641,19 +626,19 @@ export default function PersonnelApp() {
                 {!employeeMode && (
                   <nav className="hr-tabs" aria-label="Dossier employé">
                     {[
-                      ['hours', 'Horaires'],
-                      ['planning', 'Programme hebdomadaire'],
+                      ['hours', 'Heures travaillées'],
+                      ['planning', 'Planning'],
                       ['profile', 'Informations'],
                       ['access', 'Accès salarié'],
                       ['documents', 'Documents'],
-                      ['reports', 'Relevés & historique'],
+                      ['reports', 'Rapports'],
                     ].map(([v, n]) => (
                       <button
                         type="button"
                         key={v}
                         className={tab === v ? 'active' : ''}
-                        onClick={() => {
-                          if (canLeave()) setTab(v);
+                        onClick={async () => {
+                          if (await canLeave()) setTab(v);
                         }}
                       >
                         {n}
@@ -669,8 +654,8 @@ export default function PersonnelApp() {
                           month={month}
                           days={days}
                           selected={date}
-                          onSelect={(d) => {
-                            if (canLeave()) {
+                          onSelect={async (d) => {
+                            if (await canLeave()) {
                               setDate(d);
                               setNotice('');
                               if (matchMedia('(max-width: 850px)').matches)
@@ -690,6 +675,8 @@ export default function PersonnelApp() {
                           employeeId={employee.id}
                           session={employeeMode ? session : undefined}
                           date={date}
+                          draftScope={employeeMode ? session : currentOwner.current}
+                          onBeforeSave={canLeave}
                           onBusy={setBusy}
                           onSaved={async () => {
                             await loadMonth();
@@ -708,13 +695,7 @@ export default function PersonnelApp() {
                             .sort()
                             .map(([w, m]) => (
                               <p key={w}>
-                                <span>
-                                  Semaine du{' '}
-                                  {new Date(w + 'T12:00Z').toLocaleDateString('fr-FR', {
-                                    day: '2-digit',
-                                    month: '2-digit',
-                                  })}
-                                </span>
+                                <span>Semaine du {frenchDate(w)}</span>
                                 <strong>{hm(m)}</strong>
                               </p>
                             ))}
@@ -730,6 +711,10 @@ export default function PersonnelApp() {
                       <DayEditor
                         key={selected + date + editorEpoch}
                         date={date}
+                        planned={plannedDays.find((d) => d.date === date)?.hours}
+                        draftScope={employeeMode ? session : currentOwner.current}
+                        onRegisterFlush={registerFlush}
+                        onBusy={setBusy}
                         day={days.find((d) => d.work_date === date)}
                         employeeId={employee.id}
                         session={employeeMode ? session : undefined}
@@ -751,8 +736,8 @@ export default function PersonnelApp() {
                     <button
                       type="button"
                       className="hr-text-button"
-                      onClick={() => {
-                        if (canLeave()) {
+                      onClick={async () => {
+                        if (await canLeave()) {
                           void loadMonth().then(() => setEditorEpoch((v) => v + 1));
                           if (!employeeMode) void dashboard();
                         }
@@ -766,6 +751,16 @@ export default function PersonnelApp() {
                     key={employee.id}
                     employee={employee}
                     initialDate={date}
+                    onPlanSaved={(plans) => {
+                      const incoming = plans.flatMap((w) => w.days),
+                        keys = new Set(incoming.map((d) => d.date));
+                      setPlannedDays((old) => [
+                        ...old.filter((d) => !keys.has(d.date)),
+                        ...incoming,
+                      ]);
+                    }}
+                    draftScope={currentOwner.current}
+                    onRegisterFlush={registerFlush}
                     onDirty={(v) => {
                       dirty.current = v;
                     }}
@@ -775,7 +770,11 @@ export default function PersonnelApp() {
                   <Profile
                     key={employee.id + employee.version}
                     employee={employee}
+                    onDirty={(v) => {
+                      dirty.current = v;
+                    }}
                     onSaved={() => {
+                      dirty.current = false;
                       setNotice('Fiche enregistrée.');
                       void dashboard();
                       void loadMonth();
@@ -859,74 +858,44 @@ export default function PersonnelApp() {
                     ))}
                   </section>
                 ) : (
-                  <section className="hr-card">
-                    <h2>Relevés comptables — {month}</h2>
-                    <p>
-                      Seules les heures approuvées sont incluses. Traitez les brouillons et demandes
-                      en cours avant le relevé définitif. Les anciennes versions restent conservées.
-                    </p>
-                    <div className="hr-actions">
-                      <button
-                        type="button"
-                        className="hr-primary"
-                        disabled={busy}
-                        onClick={() => void generate()}
-                      >
-                        Générer le relevé PDF
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void generate(selected, 'xlsx')}
-                      >
-                        Générer Excel
-                      </button>
+                  <section>
+                    <Reports
+                      employees={employees}
+                      selected={selected}
+                      month={month}
+                      onBusy={setBusy}
+                    />
+                    <div className="hr-card">
+                      <h3>Historique des modifications</h3>
+                      {audit.map((a) => (
+                        <div className="hr-audit" key={a.id}>
+                          <strong>
+                            {a.work_date ? frenchDate(a.work_date) : 'Dossier'} ·{' '}
+                            {{
+                              profile: 'Fiche du salarié',
+                              report: 'Relevé comptable',
+                              weekly_planning: 'Planning',
+                              document: 'Document',
+                              access_reset: 'Accès renouvelé',
+                              access_revoke: 'Accès révoqué',
+                              'day_save:draft': 'Brouillon enregistré',
+                              'day_save:approve': 'Heures validées',
+                              'day_save:submit': 'Demande envoyée',
+                              'day_review:approve': 'Demande approuvée',
+                              'day_review:return': 'Demande renvoyée',
+                              'day_discard:': 'Proposition retirée',
+                            }[a.action] || 'Modification du dossier'}
+                          </strong>
+                          <small>
+                            {new Date(a.created_at).toLocaleString('fr-FR', {
+                              timeZone: 'Europe/Paris',
+                            })}{' '}
+                            · {a.actor.startsWith('admin:') ? 'Direction' : 'Salarié'}
+                          </small>
+                          {a.note && <span>{a.note}</span>}
+                        </div>
+                      ))}
                     </div>
-                    {reports.map((r) => (
-                      <div className="hr-list-row" key={r.id}>
-                        <span>
-                          Version {r.version} ·{' '}
-                          {new Date(r.generated_at).toLocaleString('fr-FR', {
-                            timeZone: 'Europe/Paris',
-                          })}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={async () => {
-                            setBusy(true);
-                            try {
-                              const { report } = await personnel('report_get', { reportId: r.id });
-                              download(
-                                await reportBlob(report),
-                                `Blanco-${month}-v${r.version}.pdf`,
-                              );
-                            } catch (e) {
-                              setError((e as Error).message);
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                        >
-                          PDF archivé
-                        </button>
-                      </div>
-                    ))}
-                    <h3>Historique des modifications</h3>
-                    {audit.map((a) => (
-                      <div className="hr-audit" key={a.id}>
-                        <strong>
-                          {a.work_date || 'Dossier'} · {a.action}
-                        </strong>
-                        <small>
-                          {new Date(a.created_at).toLocaleString('fr-FR', {
-                            timeZone: 'Europe/Paris',
-                          })}{' '}
-                          · {a.actor.startsWith('admin:') ? 'Direction' : 'Salarié'}
-                        </small>
-                        {a.note && <span>{a.note}</span>}
-                      </div>
-                    ))}
                   </section>
                 )}
               </>

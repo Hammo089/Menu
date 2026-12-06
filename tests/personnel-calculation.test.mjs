@@ -96,14 +96,25 @@ test('accountant daily rows reconcile with real monthly totals across a midnight
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   const rows = new Function(
-    'dates',
+    'rangeDates',
+    'reportPeriod',
+    'periodTotals',
+    'frenchDate',
     'holidays',
-    'totals',
     'allocations',
     'kinds',
     'hm',
     js + '; return reportRows;',
-  )(c.dates, c.holidays, c.totals, c.allocations, c.kinds, c.hm);
+  )(
+    c.rangeDates,
+    c.reportPeriod,
+    c.periodTotals,
+    c.frenchDate,
+    c.holidays,
+    c.allocations,
+    c.kinds,
+    c.hm,
+  );
   const day = {
     work_date: '2026-01-31',
     approved: {
@@ -128,4 +139,31 @@ test('accountant daily rows reconcile with real monthly totals across a midnight
     february.reduce((sum, r) => sum + (Number(r[9]) || 0), 0),
     5.5,
   );
+});
+
+test('custom periods clip real work and breaks at both boundaries, across months and years', () => {
+  const d = {
+    work_date: '2026-12-31',
+    approved: {
+      ...h,
+      arrival: '22:00',
+      departure: '06:00',
+      overnight: true,
+      breakStart: '23:30',
+      breakEnd: '00:30',
+    },
+  };
+  assert.equal(c.periodTotals([d], '2026-12-31', '2026-12-31').minutes, 90);
+  assert.equal(c.periodTotals([d], '2026-12-31', '2026-12-31').pauses, 30);
+  assert.equal(c.periodTotals([d], '2027-01-01', '2027-01-01').minutes, 330);
+  assert.equal(c.periodTotals([d], '2027-01-01', '2027-01-01').pauses, 30);
+  assert.equal(c.periodTotals([d], '2026-12-31', '2027-01-01').minutes, 420);
+  assert.equal(
+    c.periodTotals([{ ...d, approved: null, proposed: d.approved }], '2026-12-31', '2027-01-01')
+      .minutes,
+    0,
+  );
+  assert.equal(c.frenchDate('2026-12-06'), '06/12/2026');
+  assert.equal(c.rangeDates('2026-11-15', '2026-11-30').length, 16);
+  assert.throws(() => c.rangeDates('2026-12-02', '2026-12-01'), /valide/);
 });

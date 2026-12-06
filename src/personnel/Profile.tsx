@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { personnel } from './api';
 import type { Employee } from './core';
+import DateField from './DateField';
 const fields = [
   ['birthDate', 'Date de naissance', 'date'],
   ['address', 'Adresse complète', 'text'],
@@ -16,9 +17,11 @@ const fields = [
 export default function Profile({
   employee,
   onSaved,
+  onDirty,
 }: {
   employee: Employee;
   onSaved: (employee: Employee) => void;
+  onDirty: (dirty: boolean) => void;
 }) {
   const [form, setForm] = useState<Employee>(() => ({
       ...employee,
@@ -26,6 +29,9 @@ export default function Profile({
     })),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  useEffect(() => {
+    onDirty(JSON.stringify(form) !== JSON.stringify(employee));
+  }, [form]);
   const profile = (key: string, value: string) =>
     setForm((old) => ({ ...old, profile: { ...old.profile, [key]: value } }));
   return (
@@ -48,6 +54,7 @@ export default function Profile({
             employeeId: form.id || undefined,
             employee: form,
           });
+          onDirty(false);
           onSaved(result.employee);
         } catch (err) {
           setError((err as Error).message);
@@ -79,17 +86,27 @@ export default function Profile({
             onChange={(e) => setForm({ ...form, last_name: e.target.value })}
           />
         </label>
-        {fields.map(([key, label, type]) => (
-          <label key={key}>
-            {label}
-            <input
-              type={type}
-              maxLength={key === 'address' ? 500 : 150}
+        {fields.map(([key, label, type]) =>
+          type === 'date' ? (
+            <DateField
+              key={key}
+              label={label}
               value={form.profile[key] || ''}
-              onChange={(e) => profile(key, e.target.value)}
+              minYear={key === 'birthDate' ? 1900 : 2000}
+              onChange={(v) => profile(key, v)}
             />
-          </label>
-        ))}
+          ) : (
+            <label key={key}>
+              {label}
+              <input
+                type={type}
+                maxLength={key === 'address' ? 500 : 150}
+                value={form.profile[key] || ''}
+                onChange={(e) => profile(key, e.target.value)}
+              />
+            </label>
+          ),
+        )}
         <label>
           Type de contrat
           <select

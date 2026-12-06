@@ -1,13 +1,20 @@
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { spreadsheet } from './reports';
-import { fullName, hm, addDays, type Employee } from './core';
+import { fullName, hm, addDays, frenchDate, type Employee } from './core';
 import { plannedMinutes, planRows, type WeeklyPlan } from './planning';
 export function planningExcel(employee: Employee, plan: WeeklyPlan) {
   return spreadsheet(
     [
       ['BLANCO — PLANNING PRÉVISIONNEL', fullName(employee)],
-      ['Du', plan.week_start, 'Au', addDays(plan.week_start, 6), 'Version', plan.version],
+      [
+        'Du',
+        frenchDate(plan.week_start),
+        'Au',
+        frenchDate(plan.endDate || addDays(plan.week_start, 6)),
+        'Version',
+        plan.version,
+      ],
       [
         'Date',
         'Jour',
@@ -23,7 +30,7 @@ export function planningExcel(employee: Employee, plan: WeeklyPlan) {
       ...planRows(plan),
       [],
       [
-        'Total des postes commencés cette semaine',
+        'Total des postes commencés cette période',
         hm(plannedMinutes(plan.days)),
         plannedMinutes(plan.days) / 60,
       ],
@@ -73,9 +80,12 @@ export async function planningPdf(employee: Employee, plan: WeeklyPlan) {
   }
   page.drawImage(logo, { x: 465, y: 750, width: 90, height: 65 });
   line('BLANCO', 27);
-  line('PLANNING HEBDOMADAIRE', 15);
+  line(plan.days.length > 7 ? 'PLANNING MENSUEL' : 'PLANNING HEBDOMADAIRE', 15);
   wrap(fullName(employee));
-  line(`Du ${plan.week_start} au ${addDays(plan.week_start, 6)} · Version ${plan.version}`, 10);
+  line(
+    `Du ${frenchDate(plan.week_start)} au ${frenchDate(plan.endDate || addDays(plan.week_start, 6))} · Version ${plan.version}`,
+    10,
+  );
   line('Programme prévisionnel établi par la direction · Europe/Paris', 8);
   y -= 12;
   for (const r of planRows(plan)) {
@@ -93,7 +103,7 @@ export async function planningPdf(employee: Employee, plan: WeeklyPlan) {
   line(`Total prévu : ${hm(plannedMinutes(plan.days))}`, 13);
   if (plan.note) wrap('Consigne : ' + plan.note);
   wrap(
-    'Total des postes commencés cette semaine. Ce planning ne valide aucune heure travaillée et ne remplace pas le relevé comptable.',
+    'Total des postes commencés cette période. Ce planning ne valide aucune heure travaillée et ne remplace pas le relevé comptable.',
   );
   return new Blob([new Uint8Array(await pdf.save())], { type: 'application/pdf' });
 }

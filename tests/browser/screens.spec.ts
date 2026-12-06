@@ -103,36 +103,37 @@ test('screen owner pairs with an offline exit PIN, publishes content and midnigh
     await r.fulfill({ json: result });
   });
   await page.goto('http://127.0.0.1:5180/admin/screens?pair=A1B2C3D4E5');
-  await expect(page.getByLabel('رمز الاقتران', { exact: true })).toHaveValue('A1B2C3D4E5');
-  await page.getByLabel('اسم الشاشة', { exact: true }).fill('Écran comptoir');
-  await page.getByLabel('كود الخروج — من ٦ إلى ١٢ رقمًا', { exact: true }).fill('482951');
-  await page.getByLabel('تأكيد كود الخروج', { exact: true }).fill('482951');
-  await page.getByRole('button', { name: 'ربط الشاشة', exact: true }).click();
+  await expect(page.getByLabel('Code d’association', { exact: true })).toHaveValue('A1B2C3D4E5');
+  await page.getByLabel('Nom de l’écran', { exact: true }).fill('Écran comptoir');
+  await page.getByLabel('Code de sortie — 6 à 12 chiffres', { exact: true }).fill('482951');
+  await page.getByLabel('Confirmer le code de sortie', { exact: true }).fill('482951');
+  await page.getByRole('button', { name: 'Associer l’écran', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Écran comptoir', exact: true })).toBeVisible();
   expect(pinSet.pinHash).toBe(
     pbkdf2Sync('482951', Buffer.from(pinSet.pinSalt, 'hex'), 210000, 32, 'sha256').toString('hex'),
   );
   expect(pinSet.pin).toBeUndefined();
-  await page.getByLabel('تفعيل الجدول الأسبوعي').check();
-  await page.getByLabel('بداية الاثنين', { exact: true }).fill('20:00');
-  await page.getByLabel('نهاية الاثنين', { exact: true }).fill('02:00');
-  await page.getByRole('combobox', { name: 'المحتوى', exact: true }).selectOption('playlist');
-  await page.getByRole('button', { name: 'إضافة عنصر', exact: true }).click();
-  await page.getByLabel('رابط العنصر 1', { exact: true }).fill('https://example.com/coffee.jpg');
-  await page.getByRole('button', { name: 'نشر إعدادات الشاشة', exact: true }).click();
-  await expect(page.locator('.screen-editor').getByRole('status')).toContainText('تم النشر');
+  await page.getByLabel('Activer le planning hebdomadaire').check();
+  await page.getByLabel('Début Lundi', { exact: true }).fill('20:00');
+  await page.getByLabel('Fin Lundi', { exact: true }).fill('02:00');
+  await page.getByRole('combobox', { name: 'Contenu', exact: true }).selectOption('playlist');
+  await page.getByRole('button', { name: 'Ajouter un élément', exact: true }).click();
+  await page
+    .getByLabel('Lien de l’élément 1', { exact: true })
+    .fill('https://example.com/coffee.jpg');
+  await page.getByRole('button', { name: 'Publier les réglages de l’écran', exact: true }).click();
+  await expect(page.locator('.screen-editor').getByRole('status')).toContainText('Publié');
   expect(lastSave.config.schedule.days[0]).toMatchObject({ start: '20:00', end: '02:00' });
   expect(lastSave.config.items[0].url).toBe('https://example.com/coffee.jpg');
-  await expect(page.getByRole('button', { name: 'سكون الجهاز', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Veille appareil', exact: true })).toBeDisabled();
   await expect(
-    page.getByRole('button', { name: 'إعادة تشغيل Android', exact: true }),
+    page.getByRole('button', { name: 'Redémarrer Android', exact: true }),
   ).toBeDisabled();
-  await page.getByRole('button', { name: 'تحديث المحتوى', exact: true }).click();
+  await page.getByRole('button', { name: 'Recharger le contenu', exact: true }).click();
   await expect(page.locator('.screen-editor').getByRole('status')).toContainText(
-    'بانتظار تأكيد التلفزيون',
+    'en attente de confirmation de la TV',
   );
   expect(calls.find((c) => c.action === 'command').payload.requestId).toMatch(/^[a-f0-9-]{36}$/);
-  await page.getByRole('button', { name: 'FR', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: 'Vos écrans, au même endroit.', exact: true }),
   ).toBeVisible();

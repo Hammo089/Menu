@@ -254,7 +254,7 @@ export default function TVMenu() {
         hidden={managed}
         onFocus={() => setControls(true)}
       >
-        <button onClick={() => setPanel(!panel)} aria-label="إعدادات الشاشة / Réglages de l’écran">
+        <button onClick={() => setPanel(!panel)} aria-label="Réglages de l’écran">
           <Settings2 />
         </button>
         <button onClick={() => void toggleFullscreen()} aria-label="Plein écran">
@@ -262,36 +262,27 @@ export default function TVMenu() {
         </button>
       </div>
       {!managed && panel && (
-        <section
-          className="tv-settings"
-          dir="rtl"
-          role="dialog"
-          aria-label="إعدادات الشاشة / Réglages de l’écran"
-        >
+        <section className="tv-settings" dir="ltr" role="dialog" aria-label="Réglages de l’écran">
           <header>
-            <h2>إعدادات الشاشة · Écran</h2>
-            <button
-              className="icon-button"
-              onClick={() => setPanel(false)}
-              aria-label="إغلاق / Fermer"
-            >
+            <h2>Réglages de l’écran</h2>
+            <button className="icon-button" onClick={() => setPanel(false)} aria-label="Fermer">
               <X />
             </button>
           </header>
           <label>
-            اتجاه الشاشة / Orientation
+            Orientation
             <select
               value={orientation}
               onChange={(e) =>
                 deviceChange({ tvOrientation: e.target.value as Settings['tvOrientation'] })
               }
             >
-              <option value="portrait">عمودي / Vertical</option>
-              <option value="landscape">أفقي / Horizontal</option>
+              <option value="portrait">Vertical</option>
+              <option value="landscape">Horizontal</option>
             </select>
           </label>
           <label>
-            تدوير / Rotation
+            Rotation
             <select
               value={rotation}
               onChange={(e) =>
@@ -305,11 +296,7 @@ export default function TVMenu() {
               ))}
             </select>
           </label>
-          <p>
-            هالإعدادات لهالشاشة فقط.
-            <br />
-            Ces réglages concernent cet écran uniquement.
-          </p>
+          <p>Ces réglages s’appliquent uniquement à cet écran.</p>
           {menu.settings.season === 'weather' && (
             <a
               className="weather-credit"
@@ -331,10 +318,10 @@ export default function TVMenu() {
               }
             }}
           >
-            إعدادات لوحة التحكم / Réglages par défaut
+            Réglages par défaut
           </button>
           <button className="button dark" onClick={() => setPanel(false)}>
-            تم / Terminé
+            Terminé
           </button>
         </section>
       )}

@@ -110,21 +110,9 @@ const labels = {
     load: 'Recharger les données',
   },
 };
-function LanguageSwitch({ lang, setLang }: { lang: Language; setLang: (l: Language) => void }) {
-  return (
-    <div className="language-switch">
-      <button className={lang === 'ar' ? 'active' : ''} onClick={() => setLang('ar')}>
-        عربي
-      </button>
-      <button className={lang === 'fr' ? 'active' : ''} onClick={() => setLang('fr')}>
-        FR
-      </button>
-    </div>
-  );
-}
 export default function Admin() {
   const { menu, status, revision, publish, reload } = useMenu();
-  const [lang, setLang] = useState<Language>('ar');
+  const [lang] = useState<Language>('fr');
   const t = labels[lang];
   const l = (ar: string, fr: string) => (lang === 'ar' ? ar : fr);
   const [tab, setTab] = useState<Tab>('overview');
@@ -369,7 +357,6 @@ export default function Admin() {
           <p>GRENOBLE · FRANCE</p>
         </div>
         <form className="login-form" onSubmit={(e) => void login(e)}>
-          <LanguageSwitch lang={lang} setLang={setLang} />
           <ShieldCheck size={30} />
           <h2>{l('أهلاً في مساحتك', 'Bienvenue dans votre espace')}</h2>
           <p>{l('لوحة التحكم الخاصة بـ Blanco', 'L’espace privé de Blanco')}</p>
@@ -481,7 +468,6 @@ export default function Admin() {
             <span />
             {t[status === 'preview' ? 'menu' : status]}
           </div>
-          <LanguageSwitch lang={lang} setLang={setLang} />
         </header>
         <div className="admin-content">
           <div className="admin-title">

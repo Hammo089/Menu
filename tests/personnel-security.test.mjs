@@ -36,6 +36,15 @@ test('personnel: scoped PIN sessions, private profiles, approval revisions, cale
       'utf8',
     ),
   );
+  await db.exec(
+    readFileSync(
+      new URL(
+        '../supabase/migrations/20261206102845_personnel_periods_reliability.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   const planRpc = async (action, payload = {}) =>
     (
       await db.query('select public.personnel_planning($1,$2::jsonb) result', [
@@ -358,6 +367,97 @@ test('personnel: scoped PIN sessions, private profiles, approval revisions, cale
     planRpc('save', { employeeId: a, week: '2026-11-23', version: 1, days: planDays, session: sb }),
     /réservé/,
   );
+  await role(owner);
+  const periodRpc = async (name, action, payload) =>
+    (
+      await db.query(`select public.${name}($1,$2::jsonb) result`, [
+        action,
+        JSON.stringify(payload),
+      ])
+    ).rows[0].result;
+  const future = { employeeId: a, startDate: '2027-01-01', endDate: '2027-01-31' };
+  const loaded = await periodRpc('personnel_planning_period', 'get', future);
+  assert.equal(loaded.plans.length, 5);
+  const changed = structuredClone(loaded.plans);
+  const plannedDay = changed.flatMap((w) => w.days).find((d) => d.date === '2027-01-04');
+  plannedDay.hours = {
+    ...hours,
+    arrival: '09:00',
+    departure: '17:00',
+    breakStart: '12:00',
+    breakEnd: '12:30',
+  };
+  const savedPeriod = await periodRpc('personnel_planning_period', 'save', {
+    ...future,
+    plans: changed,
+  });
+  assert.equal(
+    savedPeriod.plans.flatMap((w) => w.days).find((d) => d.date === '2027-01-04').hours.minutes,
+    450,
+  );
+  assert.equal((await rpc('export_backup')).days.length, dayCount);
+  await assert.rejects(
+    periodRpc('personnel_planning_period', 'save', { ...future, plans: changed }),
+    /ailleurs/,
+  );
+  const overlap = structuredClone(savedPeriod.plans);
+  overlap.flatMap((w) => w.days).find((d) => d.date === '2027-01-03').hours = {
+    ...hours,
+    arrival: '22:00',
+    departure: '10:00',
+    overnight: true,
+    breakStart: '',
+    breakEnd: '',
+  };
+  await assert.rejects(
+    periodRpc('personnel_planning_period', 'save', { ...future, plans: overlap }),
+    /chevauchent/,
+  );
+  assert.equal(
+    (await periodRpc('personnel_planning_period', 'get', future)).plans[0].version,
+    0,
+    'Monthly save must roll back every week on overlap',
+  );
+  const customRequest = randomUUID(),
+    rangePayload = {
+      employeeId: a,
+      startDate: '2026-01-31',
+      endDate: '2026-02-02',
+      requestId: customRequest,
+    };
+  const custom = (await periodRpc('personnel_reporting', 'create', rangePayload)).report;
+  assert.equal(custom.snapshot.startDate, '2026-01-31');
+  assert.equal(custom.snapshot.endDate, '2026-02-02');
+  assert.equal(
+    (await periodRpc('personnel_reporting', 'create', rangePayload)).report.id,
+    custom.id,
+    'Retries must return the immutable original snapshot',
+  );
+  await assert.rejects(
+    periodRpc('personnel_reporting', 'create', { ...rangePayload, endDate: '2026-02-03' }),
+    /déjà utilisé/,
+  );
+  const archive = await periodRpc('personnel_reporting', 'list', { employeeId: a });
+  assert.ok(
+    archive.reports.some((r) => r.startDate === '2026-01-31' && r.endDate === '2026-02-02'),
+  );
+  assert.ok(archive.reports.every((r) => !('snapshot' in r)));
+  const plannedReport = (
+    await periodRpc('personnel_reporting', 'create', { ...future, requestId: randomUUID() })
+  ).report;
+  assert.equal(
+    plannedReport.snapshot.days.length,
+    0,
+    'Planned hours must never enter accountant snapshots',
+  );
+  await role();
+  await assert.rejects(
+    periodRpc('personnel_reporting', 'create', rangePayload),
+    /permission denied/,
+  );
+  await assert.rejects(periodRpc('personnel_planning_period', 'get', future), /permission denied/);
+  await role(randomUUID());
+  await assert.rejects(periodRpc('personnel_reporting', 'list', { employeeId: a }), /réservés/);
   await role(owner);
   const backup = await rpc('export_backup');
   assert.equal(JSON.stringify(backup).includes('pin_hash'), false);

@@ -179,11 +179,7 @@ export function Promotion({
     >
       <article className="promotion-card" onClick={(e) => e.stopPropagation()}>
         {preview && (
-          <button
-            className="icon-button close-promotion"
-            onClick={onClose}
-            aria-label="Fermer / إغلاق"
-          >
+          <button className="icon-button close-promotion" onClick={onClose} aria-label="Fermer">
             <X />
           </button>
         )}

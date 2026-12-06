@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test';
 test('Halloween and Christmas previews display their own festive props', async ({ page }) => {
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'الشكل والهوية', exact: true }).click();
-  await page.getByRole('button', { name: 'معاينة الهالوين', exact: true }).click();
+  await page.getByRole('button', { name: 'Identité & style', exact: true }).click();
+  await page.getByRole('button', { name: 'Aperçu Joyeux Halloween', exact: true }).click();
   await expect(page.locator('.holiday-effect')).toHaveAttribute('data-holiday', 'halloween');
   await expect(page.locator('.halloween-pumpkin')).toHaveCount(2);
   await expect(page.locator('.halloween-bat-flight')).toHaveCount(3);
-  await page.getByRole('button', { name: 'إغلاق', exact: true }).click();
-  await page.getByRole('button', { name: 'معاينة عيد الميلاد', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await page.getByRole('button', { name: 'Aperçu Joyeux Noël', exact: true }).first().click();
   await expect(page.locator('.christmas-santa')).toBeVisible();
   await expect(page.locator('.christmas-tree')).toBeVisible();
 });
@@ -27,13 +27,13 @@ test('weather preview responds to a cold Grenoble forecast and a hot forecast', 
     }),
   );
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'الشكل والهوية', exact: true }).click();
-  await page.getByLabel('الموسم', { exact: true }).selectOption('weather');
+  await page.getByRole('button', { name: 'Identité & style', exact: true }).click();
+  await page.getByLabel('Saison', { exact: true }).selectOption('weather');
   await expect(page.locator('.season-preview .season-effect')).toHaveClass(/winter/);
   await expect(page.locator('.season-preview .winter-coffee')).toBeVisible();
   hot = true;
-  await page.getByLabel('الموسم', { exact: true }).selectOption('none');
-  await page.getByLabel('الموسم', { exact: true }).selectOption('weather');
+  await page.getByLabel('Saison', { exact: true }).selectOption('none');
+  await page.getByLabel('Saison', { exact: true }).selectOption('weather');
   await expect(page.locator('.season-preview .season-effect')).toHaveClass(/summer/);
   await expect(page.locator('.season-preview .summer-parasol')).toHaveCount(3);
   await expect(page.locator('.season-preview .summer-ice')).toBeVisible();
@@ -42,18 +42,20 @@ test('holiday controls preview a celebration and save calendar choices in the dr
   page,
 }) => {
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'الشكل والهوية', exact: true }).click();
-  await page.getByRole('button', { name: 'معاينة رمضان', exact: true }).click();
+  await page.getByRole('button', { name: 'Identité & style', exact: true }).click();
+  await page.getByRole('button', { name: 'Aperçu Ramadan', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(page.locator('.holiday-effect')).toHaveAttribute('data-holiday', 'ramadan');
-  await page.getByRole('button', { name: 'إغلاق', exact: true }).click();
-  await page.getByLabel('وضع الأعياد').selectOption('christmas');
-  await page.getByLabel('حجم زينة الأعياد').fill('80');
-  await page.getByLabel('حجم بابا نويل').fill('45');
-  await page.getByLabel('التقويم المسيحي').selectOption('both');
-  await page.getByLabel('تصحيح التواريخ الهجرية').selectOption('1');
-  await expect(page.getByText('تعديلات غير منشورة', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'نشر التعديلات', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await page.getByLabel('Mode des fêtes').selectOption('christmas');
+  await page.getByLabel('Taille des décorations').fill('80');
+  await page.getByLabel('Taille du Père Noël').fill('45');
+  await page.getByLabel('Calendrier chrétien').selectOption('both');
+  await page.getByLabel('Ajustement des dates hégiriennes').selectOption('1');
+  await expect(page.getByText('Modifications non publiées', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Publier les modifications', exact: true }),
+  ).toBeDisabled();
 });
 test('customer menu contains all original products, supports search, and fits a phone', async ({
   page,
@@ -81,11 +83,9 @@ test('TV keeps original artwork and persists device orientation and rotation', a
   await expect(page.locator('svg [data-product="hot-1"][data-field="price"]')).toContainText(
     '1.80€',
   );
-  await page
-    .getByRole('button', { name: 'إعدادات الشاشة / Réglages de l’écran', exact: true })
-    .click();
-  await page.getByLabel('اتجاه الشاشة / Orientation').selectOption('landscape');
-  await page.getByLabel('تدوير / Rotation').selectOption('90');
+  await page.getByRole('button', { name: 'Réglages de l’écran', exact: true }).click();
+  await page.getByLabel('Orientation').selectOption('landscape');
+  await page.getByLabel('Rotation').selectOption('90');
   await expect(stage).toHaveAttribute('data-orientation', 'landscape');
   await expect(stage).toHaveAttribute('data-rotation', '90');
   await page.reload();
@@ -95,31 +95,34 @@ test('TV keeps original artwork and persists device orientation and rotation', a
     await page.evaluate(() => document.documentElement.scrollWidth === window.innerWidth),
   ).toBe(true);
 });
-test('admin preview edits drafts, switches languages, and previews center advertisements', async ({
+test('admin preview edits drafts, uses French, and previews center advertisements', async ({
   page,
 }) => {
   await page.goto('/admin');
   await expect(
-    page.getByText('معاينة فقط — اربط Supabase لتفعيل الحفظ وتسجيل الدخول.'),
+    page.getByText(
+      'Aperçu uniquement — connectez Supabase pour activer la connexion et la publication.',
+    ),
   ).toBeVisible();
   await page
     .getByRole('navigation')
-    .getByRole('button', { name: 'المنتجات والأسعار', exact: true })
+    .getByRole('button', { name: 'Produits & prix', exact: true })
     .click();
   await page
     .locator('.admin-product-row')
     .first()
-    .getByRole('button', { name: 'تعديل', exact: true })
+    .getByRole('button', { name: 'Modifier', exact: true })
     .click();
-  await page.getByLabel('السعر باليورو').fill('2.20');
-  await page.getByRole('button', { name: 'حفظ في المسودة', exact: true }).click();
+  await page.getByLabel('Prix en euros').fill('2.20');
+  await page.getByRole('button', { name: 'Enregistrer le brouillon', exact: true }).click();
   await expect(page.locator('.admin-product-row').first()).toContainText('2,20');
-  await expect(page.getByRole('button', { name: 'نشر التعديلات', exact: true })).toBeDisabled();
-  await page.getByRole('button', { name: 'الإعلانات', exact: true }).click();
-  await page.getByRole('button', { name: 'جرّب الإعلان', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Publier les modifications', exact: true }),
+  ).toBeDisabled();
+  await page.getByRole('button', { name: 'Publicités', exact: true }).click();
+  await page.getByRole('button', { name: 'Prévisualiser', exact: true }).click();
   await expect(page.locator('.promotion-card')).toBeVisible();
-  await page.getByRole('button', { name: 'Fermer / إغلاق' }).click();
-  await page.getByRole('button', { name: 'FR', exact: true }).click();
+  await page.getByRole('button', { name: 'Fermer' }).click();
   await expect(page.getByRole('button', { name: 'Produits & prix', exact: true })).toBeVisible();
 });
 test('TV reflows added and hidden products without dropping the price or breaking SVG', async ({
@@ -195,11 +198,9 @@ test('TV loyalty QR opens public registration and atmosphere stays behind every 
   for (const orientation of ['portrait', 'landscape']) {
     if (orientation === 'landscape') {
       await page.setViewportSize({ width: 1920, height: 1080 });
-      await page
-        .getByRole('button', { name: 'إعدادات الشاشة / Réglages de l’écran', exact: true })
-        .click();
-      await page.getByLabel('اتجاه الشاشة / Orientation').selectOption('landscape');
-      await page.getByRole('button', { name: 'تم / Terminé' }).click();
+      await page.getByRole('button', { name: 'Réglages de l’écran', exact: true }).click();
+      await page.getByLabel('Orientation').selectOption('landscape');
+      await page.getByRole('button', { name: 'Terminé' }).click();
     }
     expect(
       await page.evaluate(() => {

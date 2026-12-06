@@ -1,9 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Clock } from './DayEditor';
-import { planning, download } from './api';
-import { addDays, calculate, fullName, hm, kinds, type Employee, type Hours } from './core';
+import DateField from './DateField';
+import { MonthPicker } from './Calendar';
+import { planning, planningPeriod, download } from './api';
 import {
-  emptyWeek,
+  addDays,
+  calculate,
+  dates,
+  dateLabel,
+  frenchDate,
+  frenchMonth,
+  fullName,
+  hm,
+  kinds,
+  type Employee,
+  type Hours,
+} from './core';
+import {
   weekOf,
   plannedMinutes,
   whatsappUrl,
@@ -11,379 +24,478 @@ import {
   type PlanDay,
   type WeeklyPlan,
 } from './planning';
+import { clearDraft, draftKey, readDraft, writeDraft, type RegisterFlush } from './drafts';
 export default function WeeklyPlanner({
   employee,
   initialDate,
   onDirty,
   onBusy,
+  onRegisterFlush,
+  draftScope,
+  onPlanSaved,
 }: {
   employee: Employee;
   initialDate: string;
   onDirty: (b: boolean) => void;
   onBusy: (b: boolean) => void;
+  onRegisterFlush: RegisterFlush;
+  draftScope: string;
+  onPlanSaved: (plans: WeeklyPlan[]) => void;
 }) {
-  const [week, setWeek] = useState(() => weekOf(initialDate)),
-    [days, setDays] = useState<PlanDay[]>(() => emptyWeek(weekOf(initialDate))),
-    [note, setNote] = useState(''),
-    [saved, setSaved] = useState<WeeklyPlan | null>(null),
+  const [mode, setMode] = useState<'week' | 'month'>('week'),
+    [anchor, setAnchor] = useState(initialDate),
+    [plans, setPlans] = useState<WeeklyPlan[]>([]),
+    [loaded, setLoaded] = useState(false),
     [dirty, setDirty] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
     [format, setFormat] = useState<'pdf' | 'xlsx'>('pdf'),
-    [file, setFile] = useState<File | null>(null),
-    [preparing, setPreparing] = useState(false);
-  const generation = useRef(0),
-    mounted = useRef(true);
+    [exporting, setExporting] = useState(false),
+    [copying, setCopying] = useState(false),
+    [copyWeek, setCopyWeek] = useState(addDays(weekOf(initialDate), -7)),
+    [reload, setReload] = useState(0),
+    [staleDraft, setStaleDraft] = useState<WeeklyPlan[] | null>(null);
+  const start = mode === 'week' ? weekOf(anchor) : anchor.slice(0, 7) + '-01',
+    end = mode === 'week' ? addDays(start, 6) : dates(anchor.slice(0, 7)).at(-1)!,
+    key = draftKey(draftScope, 'planning', employee.id + ':' + start + ':' + end);
+  const latest = useRef(plans),
+    dirtyRef = useRef(false),
+    mounted = useRef(true),
+    loading = useRef(false),
+    writing = useRef<Promise<boolean> | null>(null),
+    timer = useRef<ReturnType<typeof setTimeout> | null>(null),
+    generation = useRef(0),
+    saveRef = useRef<() => Promise<boolean>>(async () => false),
+    keyRef = useRef(key);
+  keyRef.current = key;
+  const versionSum = (p: WeeklyPlan[]) => p.reduce((s, w) => s + w.version, 0);
   useEffect(() => {
     mounted.current = true;
+    onRegisterFlush(async () => {
+      while (writing.current || dirtyRef.current) {
+        if (writing.current) {
+          if (!(await writing.current)) return false;
+        } else if (!(await saveRef.current())) return false;
+      }
+      return true;
+    });
     return () => {
       mounted.current = false;
       generation.current++;
+      if (timer.current) clearTimeout(timer.current);
+      onRegisterFlush(null);
       onBusy(false);
-      onDirty(false);
     };
   }, []);
   useEffect(() => {
-    const id = ++generation.current;
+    const ticket = ++generation.current;
+    loading.current = true;
     setBusy(true);
     onBusy(true);
+    setLoaded(false);
     setError('');
-    setFile(null);
-    setSaved(null);
-    setDays(emptyWeek(week));
-    setNote('');
-    void planning('get', { employeeId: employee.id, week })
+    setNotice('');
+    void planningPeriod('get', { employeeId: employee.id, startDate: start, endDate: end })
       .then((r) => {
-        if (!mounted.current || id !== generation.current) return;
-        setSaved(r.plan);
-        setDays(r.plan?.days || emptyWeek(week));
-        setNote(r.plan?.note || '');
-        setDirty(false);
-        onDirty(false);
-        setNotice('');
+        if (!mounted.current || generation.current !== ticket) return;
+        const draft = readDraft<WeeklyPlan[]>(key);
+        const restore = draft && draft.version === versionSum(r.plans);
+        latest.current = restore ? draft.value : r.plans;
+        setPlans(latest.current);
+        dirtyRef.current = !!restore;
+        setDirty(!!restore);
+        onDirty(!!restore);
+        setLoaded(true);
+        setStaleDraft(draft && !restore ? draft.value : null);
+        onPlanSaved(r.plans);
+        if (restore) {
+          setNotice('Brouillon local récupéré.');
+          schedule();
+        } else if (draft)
+          setError(
+            'Un brouillon local plus ancien est conservé. Les horaires récents du serveur sont affichés ; rechargez ou reprenez vos modifications manuellement.',
+          );
       })
       .catch((e) => {
-        if (mounted.current && id === generation.current) setError(e.message);
+        if (mounted.current && generation.current === ticket) setError(e.message);
       })
       .finally(() => {
-        if (mounted.current && id === generation.current) {
+        if (mounted.current && generation.current === ticket) {
+          loading.current = false;
           setBusy(false);
           onBusy(false);
         }
       });
-  }, [employee.id, week]);
-  useEffect(() => {
-    let active = true;
-    setFile(null);
-    if (!saved || dirty) {
-      setPreparing(false);
-      return;
-    }
-    setPreparing(true);
-    void import('./planningFiles')
-      .then(async (m) => {
-        const blob =
-          format === 'pdf'
-            ? await m.planningPdf(employee, saved)
-            : m.planningExcel(employee, saved);
-        if (active)
-          setFile(
-            new File(
-              [blob],
-              `Blanco-Planning-${fullName(employee).replace(/[\\/]/g, '-')}-${saved.week_start}-v${saved.version}.${format}`,
-              { type: blob.type },
-            ),
-          );
-      })
-      .catch((e) => {
-        if (active) setError(e.message);
-      })
-      .finally(() => {
-        if (active) setPreparing(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [saved, dirty, format, employee.id]);
-  function changed() {
+  }, [employee.id, start, end, reload]);
+  function schedule() {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      if (dirtyRef.current) void saveRef.current();
+    }, 800);
+  }
+  function change(next: WeeklyPlan[]) {
+    latest.current = next;
+    setPlans(next);
+    dirtyRef.current = true;
     setDirty(true);
     onDirty(true);
-    setFile(null);
-    setNotice('');
+    writeDraft(key, versionSum(next), next);
+    setNotice('Modification en cours…');
+    schedule();
   }
-  function update(index: number, hours: Hours | null) {
-    setDays((old) => old.map((d, i) => (i === index ? { ...d, hours } : d)));
-    changed();
-  }
-  function move(next: string) {
-    if (dirty && !confirm('Abandonner les modifications non enregistrées de cette semaine ?'))
-      return;
-    onDirty(false);
-    setDirty(false);
-    setWeek(next);
-  }
-  async function save() {
-    setBusy(true);
-    onBusy(true);
-    setError('');
+  async function save(): Promise<boolean> {
+    if (timer.current) clearTimeout(timer.current);
+    while (writing.current) {
+      if (!(await writing.current)) return false;
+    }
+    if (!dirtyRef.current) return true;
+    if (loading.current) return false;
+    const submitted = latest.current,
+      ticket = generation.current,
+      saveKey = key;
     try {
-      const r = await planning('save', {
-        employeeId: employee.id,
-        week,
-        days,
-        note,
-        version: saved?.version || 0,
-      });
-      if (!mounted.current) return;
-      setSaved(r.plan);
-      setDays(r.plan.days);
-      setNote(r.plan.note);
-      setDirty(false);
-      onDirty(false);
-      setNotice(
-        'Programme hebdomadaire enregistré. Il ne modifie pas les heures réellement travaillées.',
-      );
+      for (const w of submitted) for (const d of w.days) if (d.hours) calculate(d.date, d.hours);
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      setError((e as Error).message + ' Le brouillon local est conservé.');
+      return false;
+    }
+    setBusy(true);
+    setError('');
+    const operation = (async () => {
+      try {
+        const r = await planningPeriod('save', {
+          employeeId: employee.id,
+          startDate: start,
+          endDate: end,
+          plans: submitted,
+        });
+        if (!mounted.current || ticket !== generation.current) return false;
+        onPlanSaved(r.plans);
+        const changedDuringSave = latest.current !== submitted;
+        if (changedDuringSave) {
+          latest.current = latest.current.map((w) => ({
+            ...w,
+            version: r.plans.find((v: WeeklyPlan) => v.week_start === w.week_start)?.version || 0,
+          }));
+          writeDraft(saveKey, versionSum(latest.current), latest.current);
+        } else {
+          latest.current = r.plans;
+          dirtyRef.current = false;
+          clearDraft(saveKey);
+        }
+        setPlans(latest.current);
+        setDirty(dirtyRef.current);
+        onDirty(dirtyRef.current);
+        setNotice('Planning enregistré automatiquement. Aucune heure réelle n’a été validée.');
+        return true;
+      } catch (e) {
+        if (mounted.current) {
+          setError((e as Error).message);
+          setNotice('Sauvegarde non confirmée — brouillon local conservé.');
+        }
+        return false;
+      } finally {
+        writing.current = null;
+        if (mounted.current) setBusy(false);
+      }
+    })();
+    writing.current = operation;
+    const ok = await operation;
+    if (ok && dirtyRef.current && mounted.current) schedule();
+    return ok;
+  }
+  saveRef.current = save;
+  async function move(next: string, nextMode = mode) {
+    if (loading.current || exporting || copying) return;
+    while (writing.current || dirtyRef.current) {
+      if (writing.current) {
+        if (!(await writing.current)) return;
+      } else if (!(await saveRef.current())) return;
+    }
+    setMode(nextMode);
+    setAnchor(next);
+  }
+  const update = useCallback(
+    (date: string, hours: Hours | null) => {
+      change(
+        latest.current.map((w) => ({
+          ...w,
+          days: w.days.map((d) => (d.date === date ? { ...d, hours } : d)),
+        })),
+      );
+    },
+    [key],
+  );
+  async function copy() {
+    if (!copyWeek || loading.current || writing.current) return;
+    if (
+      latest.current.some((w) => w.days.some((d) => d.date >= start && d.date <= end && d.hours)) &&
+      !confirm(
+        'Remplacer les horaires prévus de cette période par la semaine choisie ? Les heures réelles resteront inchangées.',
+      )
+    )
+      return;
+    setError('');
+    setBusy(true);
+    setCopying(true);
+    onBusy(true);
+    try {
+      const r = await planning('get', { employeeId: employee.id, week: weekOf(copyWeek) });
+      if (!mounted.current) return;
+      if (!r.plan) throw new Error('Aucun planning enregistré pour cette semaine.');
+      change(
+        latest.current.map((w) => ({
+          ...w,
+          days: w.days.map((d) =>
+            d.date < start || d.date > end
+              ? d
+              : {
+                  ...d,
+                  hours: r.plan.days[(new Date(d.date + 'T12:00Z').getUTCDay() + 6) % 7].hours,
+                },
+          ),
+        })),
+      );
+      setNotice('Semaine copiée dans le planning prévisionnel.');
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       if (mounted.current) {
         setBusy(false);
+        setCopying(false);
         onBusy(false);
       }
     }
   }
-  let duration = '';
+  const visible = plans.flatMap((w) => w.days).filter((d) => d.date >= start && d.date <= end);
+  let duration = 'Horaires à compléter';
   try {
-    duration = hm(plannedMinutes(days));
+    duration = hm(plannedMinutes(visible));
   } catch {
-    duration = 'Complétez les postes';
+    /* incomplete local draft */
   }
-  const whatsapp = saved ? whatsappUrl(employee, saved) : '';
-  async function share() {
-    if (!file || !saved) return;
+  const combined: WeeklyPlan = {
+    employee_id: employee.id,
+    week_start: start,
+    endDate: end,
+    days: visible,
+    note: [...new Set(plans.map((w) => w.note).filter(Boolean))].join('\n'),
+    version: Math.max(0, ...plans.map((w) => w.version)),
+    updated_at: '',
+  };
+  const whatsapp = whatsappUrl(employee, combined);
+  async function exportFile(share: boolean) {
+    if (exporting || !loaded) return;
+    setExporting(true);
+    onBusy(true);
     setError('');
-    if (navigator.share && navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({
-          files: [file],
-          title: `Planning Blanco · ${fullName(employee)}`,
-          text: `Planning prévisionnel du ${week} au ${addDays(week, 6)}`,
-        });
-        setNotice('Partage ouvert. Choisissez WhatsApp et confirmez l’envoi.');
-      } catch (e) {
-        if ((e as DOMException).name !== 'AbortError')
-          setError(
-            'Le partage du fichier n’est pas disponible. Téléchargez-le puis ouvrez WhatsApp ci-dessous.',
-          );
+    try {
+      while (writing.current || dirtyRef.current) {
+        if (writing.current) {
+          if (!(await writing.current)) return;
+        } else if (!(await saveRef.current())) return;
       }
-      return;
+      const m = await import('./planningFiles');
+      const current = {
+        ...combined,
+        days: latest.current.flatMap((w) => w.days).filter((d) => d.date >= start && d.date <= end),
+        version: Math.max(0, ...latest.current.map((w) => w.version)),
+      };
+      const blob =
+        format === 'pdf'
+          ? await m.planningPdf(employee, current)
+          : m.planningExcel(employee, current);
+      const file = new File(
+        [blob],
+        `Blanco-Planning-${fullName(employee).replace(/[\\/]/g, '-')}-${start}-${end}.${format}`,
+        { type: blob.type },
+      );
+      if (share && navigator.share && navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: `Planning Blanco · ${fullName(employee)}`,
+            text: `Du ${frenchDate(start)} au ${frenchDate(end)}`,
+          });
+          setNotice('Partage ouvert. Choisissez WhatsApp et confirmez l’envoi.');
+          return;
+        } catch (e) {
+          if ((e as DOMException).name === 'AbortError') return;
+        }
+      }
+      download(file, file.name);
+      if (share) {
+        window.open(whatsapp, '_blank', 'noopener,noreferrer');
+        setNotice(
+          'Fichier téléchargé. Joignez-le à votre message WhatsApp, puis confirmez l’envoi.',
+        );
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExporting(false);
+      onBusy(false);
     }
-    download(file, file.name);
-    window.open(whatsapp, '_blank', 'noopener,noreferrer');
-    setNotice(
-      'Fichier téléchargé. Dans WhatsApp, joignez le PDF ou Excel avant d’envoyer. Si la fenêtre ne s’ouvre pas, utilisez le lien ci-dessous.',
-    );
   }
   return (
     <section className="hr-card hr-planner">
-      <h2>Programme hebdomadaire · {fullName(employee)}</h2>
+      <h2>Planning · {fullName(employee)}</h2>
       <p className="hr-muted">
-        La direction établit et partage le programme. Les horaires prévus restent séparés des heures
-        réellement déclarées et validées.
+        Horaires prévisionnels uniquement. Ils ne deviennent jamais automatiquement des heures
+        travaillées.
       </p>
       <div className="hr-toolbar">
-        <button type="button" disabled={busy} onClick={() => move(addDays(week, -7))}>
-          ← Semaine précédente
-        </button>
         <label>
-          Semaine du lundi
-          <input
-            type="date"
-            aria-label="Semaine du lundi"
-            value={week}
-            disabled={busy}
-            onChange={(e) => {
-              if (e.target.value) move(weekOf(e.target.value));
+          Vue du planning
+          <select
+            value={mode}
+            disabled={!loaded || exporting || copying}
+            onChange={(e) => void move(anchor, e.target.value as typeof mode)}
+          >
+            <option value="week">Semaine</option>
+            <option value="month">Mois</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={!loaded || exporting || copying}
+          onClick={() => void move(mode === 'week' ? addDays(start, -7) : addDays(start, -1))}
+        >
+          ← {mode === 'week' ? 'Semaine précédente' : 'Mois précédent'}
+        </button>
+        {mode === 'week' ? (
+          <DateField
+            label="Semaine du lundi"
+            required
+            value={start}
+            disabled={!loaded || exporting || copying}
+            onChange={(v) => {
+              if (v) void move(weekOf(v));
             }}
           />
-        </label>
-        <button type="button" disabled={busy} onClick={() => move(addDays(week, 7))}>
-          Semaine suivante →
+        ) : (
+          <MonthPicker
+            disabled={!loaded || exporting || copying}
+            month={anchor.slice(0, 7)}
+            onChange={(v) => void move(v + '-01')}
+          />
+        )}
+        <button
+          type="button"
+          disabled={!loaded || exporting || copying}
+          onClick={() => void move(addDays(end, 1))}
+        >
+          {mode === 'week' ? 'Semaine suivante' : 'Mois suivant'} →
         </button>
       </div>
       <p>
-        Du {week} au {addDays(week, 6)} · <strong>{duration} prévues</strong>
-        {saved ? ` · Version ${saved.version}` : ''}
+        Du {frenchDate(start)} au {frenchDate(end)} · <strong>{duration} prévues</strong>
+        {mode === 'month' ? ` · ${frenchMonth(anchor.slice(0, 7))}` : ''}
       </p>
-      <div className="hr-plan-days">
-        {days.map((day, index) => {
-          const h = day.hours;
-          let total = '';
-          try {
-            total = h?.kind === 'work' ? hm(calculate(day.date, h).minutes) : '';
-          } catch {
-            total = 'Horaires à compléter';
-          }
-          return (
-            <section className="hr-plan-day" key={day.date}>
-              <h3>
-                {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'full', timeZone: 'UTC' }).format(
-                  new Date(day.date + 'T12:00Z'),
-                )}
-              </h3>
-              <label>
-                Statut — {day.date}
-                <select
-                  disabled={busy}
-                  value={h?.kind || 'unplanned'}
-                  onChange={(e) =>
-                    update(
-                      index,
-                      e.target.value === 'unplanned'
-                        ? null
-                        : { ...(h || workHours()), kind: e.target.value as Hours['kind'] },
-                    )
-                  }
-                >
-                  <option value="unplanned">Non planifié</option>
-                  {Object.entries(kinds).map(([k, n]) => (
-                    <option key={k} value={k}>
-                      {n}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {h?.kind === 'work' && (
-                <>
-                  <div className="hr-clocks">
-                    <Clock
-                      label={`Arrivée ${day.date}`}
-                      value={h.arrival}
-                      disabled={busy}
-                      onChange={(arrival) => update(index, { ...h, arrival })}
-                    />
-                    <Clock
-                      label={`Départ ${day.date}`}
-                      value={h.departure}
-                      disabled={busy}
-                      onChange={(departure) => update(index, { ...h, departure })}
-                    />
-                  </div>
-                  <label className="hr-check">
-                    <input
-                      type="checkbox"
-                      checked={h.overnight}
-                      disabled={busy}
-                      onChange={(e) => update(index, { ...h, overnight: e.target.checked })}
-                    />
-                    Départ le lendemain
-                  </label>
-                  <div className="hr-clocks">
-                    <Clock
-                      label={`Début pause ${day.date}`}
-                      value={h.breakStart}
-                      disabled={busy}
-                      onChange={(breakStart) => update(index, { ...h, breakStart })}
-                    />
-                    <Clock
-                      label={`Fin pause ${day.date}`}
-                      value={h.breakEnd}
-                      disabled={busy}
-                      onChange={(breakEnd) => update(index, { ...h, breakEnd })}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => update(index, { ...h, breakStart: '', breakEnd: '' })}
-                  >
-                    Sans pause
-                  </button>
-                  <p>{total}</p>
-                </>
-              )}
-              {h && (
-                <label>
-                  Remarque — {day.date}
-                  <input
-                    maxLength={1000}
-                    disabled={busy}
-                    value={h.note}
-                    onChange={(e) => update(index, { ...h, note: e.target.value })}
-                  />
-                </label>
-              )}
-            </section>
-          );
-        })}
-      </div>
-      <label>
-        Consigne pour la semaine
-        <textarea
-          maxLength={1500}
-          disabled={busy}
-          value={note}
-          onChange={(e) => {
-            setNote(e.target.value);
-            changed();
+      <details className="hr-copy-week">
+        <summary>Copier une semaine enregistrée</summary>
+        <DateField
+          label="Semaine à copier"
+          value={copyWeek}
+          required
+          onChange={(v) => {
+            if (v) setCopyWeek(weekOf(v));
           }}
         />
-      </label>
+        <p>En vue mensuelle, la semaine choisie est répétée sur le mois.</p>
+        <button type="button" disabled={!loaded || busy} onClick={() => void copy()}>
+          Copier dans la période affichée
+        </button>
+      </details>
+      {staleDraft && (
+        <div className="hr-notice">
+          <p>Un ancien brouillon local est conservé. Les horaires actuels restent affichés.</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              change(
+                latest.current.map((w) => ({
+                  ...w,
+                  days: staleDraft.find((old) => old.week_start === w.week_start)?.days || w.days,
+                  note: staleDraft.find((old) => old.week_start === w.week_start)?.note || w.note,
+                })),
+              );
+              setStaleDraft(null);
+              setError('');
+            }}
+          >
+            Reprendre le brouillon local pour vérification
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="hr-error">
+          {error}
+        </p>
+      )}
+      <p role="status" className="hr-save-status">
+        {busy
+          ? 'Enregistrement…'
+          : notice ||
+            (loaded
+              ? 'Planning chargé. Modifications sauvegardées automatiquement.'
+              : 'Chargement du planning…')}
+      </p>
+      {loaded && (
+        <div className="hr-plan-days">
+          {visible.map((day) => (
+            <PlanDayCard key={day.date} day={day} onUpdate={update} locked={exporting || copying} />
+          ))}
+        </div>
+      )}
+
+      {loaded && (
+        <label>
+          Consigne pour la période
+          <textarea
+            disabled={exporting || copying}
+            maxLength={1500}
+            value={plans[0]?.note || ''}
+            onChange={(e) => change(latest.current.map((w) => ({ ...w, note: e.target.value })))}
+          />
+        </label>
+      )}
       <div className="hr-actions">
         <button
           type="button"
           className="hr-primary"
-          disabled={busy || !dirty}
+          disabled={busy || !dirty || !loaded}
           onClick={() => void save()}
         >
-          {busy ? 'Enregistrement…' : 'Enregistrer le programme'}
+          Enregistrer le planning
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || exporting}
           onClick={() => {
             if (
-              !dirty ||
-              confirm('Recharger la semaine et abandonner les modifications locales ?')
+              !dirtyRef.current ||
+              confirm('Abandonner le brouillon local et recharger le planning ?')
             ) {
-              onDirty(false);
+              clearDraft(key);
+              if (timer.current) clearTimeout(timer.current);
+              dirtyRef.current = false;
               setDirty(false);
-              setBusy(true);
-              onBusy(true);
-              void planning('get', { employeeId: employee.id, week })
-                .then((r) => {
-                  if (!mounted.current) return;
-                  setSaved(r.plan);
-                  setDays(r.plan?.days || emptyWeek(week));
-                  setNote(r.plan?.note || '');
-                  setError('');
-                })
-                .catch((e) => {
-                  if (mounted.current) setError(e.message);
-                })
-                .finally(() => {
-                  if (!mounted.current) return;
-                  setBusy(false);
-                  onBusy(false);
-                });
+              onDirty(false);
+              setReload((v) => v + 1);
             }
           }}
         >
-          Recharger la semaine
+          Recharger le planning
         </button>
       </div>
       <div className="hr-plan-share">
         <h3>Exporter et envoyer à ce salarié</h3>
         <label>
           Format du programme
-          <select
-            value={format}
-            onChange={(e) => {
-              setFile(null);
-              setFormat(e.target.value as 'pdf' | 'xlsx');
-            }}
-          >
+          <select value={format} onChange={(e) => setFormat(e.target.value as typeof format)}>
             <option value="pdf">PDF</option>
             <option value="xlsx">Excel</option>
           </select>
@@ -391,45 +503,129 @@ export default function WeeklyPlanner({
         <div className="hr-actions">
           <button
             type="button"
-            disabled={!file || dirty || busy}
-            onClick={() => {
-              if (file) download(file, file.name);
-            }}
+            disabled={!loaded || busy || exporting}
+            onClick={() => void exportFile(false)}
           >
             Télécharger {format === 'pdf' ? 'PDF' : 'Excel'}
           </button>
           <button
             type="button"
-            className="hr-primary"
-            disabled={!file || dirty || busy}
-            onClick={() => void share()}
+            disabled={!loaded || busy || exporting}
+            onClick={() => void exportFile(true)}
           >
             Partager sur WhatsApp
           </button>
         </div>
-        {dirty && <p>Enregistrez les modifications avant de partager.</p>}
-        {preparing && !dirty && <p role="status">Préparation du fichier…</p>}
-        {saved && !dirty && (
-          <a href={whatsapp} target="_blank" rel="noopener noreferrer">
-            Ouvrir directement la conversation WhatsApp
-          </a>
-        )}
-        <p className="hr-muted">
-          Sur mobile : choisissez WhatsApp dans le partage de fichier. Sinon : le fichier se
-          télécharge et WhatsApp s’ouvre avec le texte du programme ; joignez le fichier
-          manuellement. Vous confirmez toujours l’envoi.
-        </p>
+        <a href={whatsapp} target="_blank" rel="noreferrer">
+          Ouvrir directement la conversation WhatsApp
+        </a>
+        {exporting && <p role="status">Préparation du document…</p>}
       </div>
-      {error && (
-        <p className="hr-error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="hr-notice" role="status">
-          {notice}
-        </p>
-      )}
     </section>
   );
 }
+
+const PlanDayCard = memo(function PlanDayCard({
+  day,
+  onUpdate,
+  locked,
+}: {
+  day: PlanDay;
+  locked: boolean;
+  onUpdate: (date: string, hours: Hours | null) => void;
+}) {
+  const h = day.hours;
+  let total = '';
+  try {
+    total = h?.kind === 'work' ? hm(calculate(day.date, h).minutes) : '';
+  } catch {
+    total = 'Horaires à compléter';
+  }
+  return (
+    <section className="hr-plan-day" key={day.date}>
+      <h3>{dateLabel(day.date)}</h3>
+      <label>
+        Statut — {frenchDate(day.date)}
+        <select
+          disabled={locked}
+          value={h?.kind || 'unplanned'}
+          onChange={(e) =>
+            onUpdate(
+              day.date,
+              e.target.value === 'unplanned'
+                ? null
+                : { ...(h || workHours()), kind: e.target.value as Hours['kind'] },
+            )
+          }
+        >
+          <option value="unplanned">Non planifié</option>
+          {Object.entries(kinds).map(([k, n]) => (
+            <option key={k} value={k}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+      {h?.kind === 'work' && (
+        <>
+          <div className="hr-clocks">
+            <Clock
+              label={`Arrivée ${frenchDate(day.date)}`}
+              value={h.arrival}
+              disabled={locked}
+              onChange={(arrival) => onUpdate(day.date, { ...h, arrival })}
+            />
+            <Clock
+              label={`Départ ${frenchDate(day.date)}`}
+              value={h.departure}
+              disabled={locked}
+              onChange={(departure) => onUpdate(day.date, { ...h, departure })}
+            />
+          </div>
+          <label className="hr-check">
+            <input
+              type="checkbox"
+              disabled={locked}
+              checked={h.overnight}
+              onChange={(e) => onUpdate(day.date, { ...h, overnight: e.target.checked })}
+            />
+            Départ le lendemain
+          </label>
+          <div className="hr-clocks">
+            <Clock
+              label={`Début pause ${frenchDate(day.date)}`}
+              value={h.breakStart}
+              disabled={locked}
+              onChange={(breakStart) => onUpdate(day.date, { ...h, breakStart })}
+            />
+            <Clock
+              label={`Fin pause ${frenchDate(day.date)}`}
+              value={h.breakEnd}
+              disabled={locked}
+              onChange={(breakEnd) => onUpdate(day.date, { ...h, breakEnd })}
+            />
+          </div>
+          <button
+            type="button"
+            disabled={locked}
+            onClick={() => onUpdate(day.date, { ...h, breakStart: '', breakEnd: '' })}
+          >
+            Sans pause
+          </button>
+          <p>{total}</p>
+        </>
+      )}
+      {h && (
+        <label>
+          Remarque — {frenchDate(day.date)}
+          <input
+            disabled={locked}
+            maxLength={1000}
+            value={h.note}
+            onChange={(e) => onUpdate(day.date, { ...h, note: e.target.value })}
+          />
+        </label>
+      )}
+    </section>
+  );
+});

@@ -17,9 +17,7 @@ const APK =
 const daysAr = ['الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد'];
 const daysFr = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
 export default function ScreensAdmin() {
-  const [lang, setLang] = useState<'ar' | 'fr'>(() =>
-    localStorage.getItem('blanco-screens-lang') === 'fr' ? 'fr' : 'ar',
-  );
+  const [lang] = useState<'ar' | 'fr'>('fr');
   const l: Translate = (ar, fr) => (lang === 'ar' ? ar : fr);
   const [signed, setSigned] = useState<boolean | null>(null),
     [devices, setDevices] = useState<TVDevice[]>([]);
@@ -133,9 +131,6 @@ export default function ScreensAdmin() {
           Blanco <small>TV</small>
         </span>
         <div>
-          <button onClick={() => setLang(lang === 'ar' ? 'fr' : 'ar')}>
-            {lang === 'ar' ? 'FR' : 'عربي'}
-          </button>
           {signed && (
             <button
               aria-label={l('خروج', 'Déconnexion')}

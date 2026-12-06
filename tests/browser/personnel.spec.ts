@@ -34,16 +34,25 @@ async function setup() {
       'utf8',
     ),
   );
+  await db.exec(
+    readFileSync(
+      new URL(
+        '../../supabase/migrations/20261206102845_personnel_periods_reliability.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  );
   let queue = Promise.resolve();
   const files = new Map<string, Buffer>();
-  const rpc = (action: string, payload: any, admin = false, weekly = false) => {
+  const rpc = (action: string, payload: any, admin = false, weekly: boolean | string = false) => {
     const work = queue.then(async () => {
       await db.exec('reset role');
       await db.query("select set_config('request.jwt.claim.sub',$1,false)", [admin ? owner : '']);
       await db.exec('set role ' + (admin ? 'authenticated' : 'anon'));
       return (
         await db.query(
-          `select public.${weekly ? 'personnel_planning' : 'personnel_api'}($1,$2::jsonb) result`,
+          `select public.${typeof weekly === 'string' ? weekly : weekly ? 'personnel_planning' : 'personnel_api'}($1,$2::jsonb) result`,
           [action, JSON.stringify(payload)],
         )
       ).rows[0].result;
@@ -78,17 +87,14 @@ async function setup() {
     await context.route('https://blanco-test.supabase.co/**', async (route) => {
       const request = route.request(),
         url = request.url();
-      if (
-        url.includes('/rest/v1/rpc/personnel_api') ||
-        url.includes('/rest/v1/rpc/personnel_planning')
-      ) {
+      if (url.includes('/rest/v1/rpc/personnel')) {
         const body = request.postDataJSON();
         try {
           const result = await rpc(
             body.action,
             body.payload,
             request.headers().authorization === 'Bearer fake-owner-token',
-            url.includes('/personnel_planning'),
+            url.split('/').at(-1)!,
           );
           await route.fulfill({ json: result });
         } catch (e) {
@@ -114,6 +120,12 @@ async function setup() {
     });
   }
   return { db, rpc, routes, files };
+}
+async function setDate(page: Page, label: string, date: string) {
+  const [year, month, day] = date.split('-');
+  await page.getByLabel(label + ' — année', { exact: true }).selectOption(year);
+  await page.getByLabel(label + ' — mois', { exact: true }).selectOption(month);
+  await page.getByLabel(label + ' — jour', { exact: true }).selectOption(day);
 }
 async function month(page: Page) {
   await page.getByLabel('Mois', { exact: true }).selectOption('01');
@@ -153,7 +165,7 @@ test('real employee proposal -> owner approval -> archived PDF/Excel, with priva
     await q.getByRole('button', { name: 'Se connecter', exact: true }).click();
     await expect(q.getByRole('heading', { name: 'Bonjour Joudy.' })).toBeVisible();
     await month(q);
-    await q.getByRole('button', { name: 'vendredi 2 janvier 2026', exact: true }).click();
+    await q.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
     await q.getByLabel('Arrivée — heure', { exact: true }).selectOption('11');
     await q.getByLabel('Arrivée — minute', { exact: true }).selectOption('15');
     await q.getByLabel('Départ — heure', { exact: true }).selectOption('19');
@@ -166,19 +178,19 @@ test('real employee proposal -> owner approval -> archived PDF/Excel, with priva
     await expect(q.getByText('Envoyé à la direction.', { exact: true })).toBeVisible();
     expect(await q.locator('.hr-app').evaluate((el) => el.scrollWidth <= innerWidth)).toBe(true);
     await q.screenshot({ path: 'test-results/personnel-salarie-mobile.png', fullPage: true });
-    await p.getByRole('button', { name: 'Horaires', exact: true }).click();
+    await p.getByRole('button', { name: 'Heures travaillées', exact: true }).click();
     await p.getByRole('button', { name: 'Actualiser les horaires' }).click();
-    await p.getByRole('button', { name: 'vendredi 2 janvier 2026', exact: true }).click();
+    await p.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
     await expect(p.getByText('Demande en attente', { exact: true })).toBeVisible();
     await p.getByRole('button', { name: 'Approuver la demande reçue' }).click();
     await expect(p.getByText('Demande validée.', { exact: true })).toBeVisible();
     await q.getByRole('button', { name: 'Actualiser les horaires' }).click();
     await expect(q.locator('.hr-stats strong').first()).toHaveText('7 h 00');
     expect(await q.getByText('10 rue de Grenoble').count()).toBe(0);
-    await p.getByRole('button', { name: 'Relevés & historique', exact: true }).click();
+    await p.getByRole('button', { name: 'Rapports', exact: true }).click();
     const [download] = await Promise.all([
       p.waitForEvent('download'),
-      p.getByRole('button', { name: 'Générer le relevé PDF' }).click(),
+      p.getByRole('button', { name: 'Générer le PDF' }).click(),
     ]);
     await download.saveAs('/tmp/blanco-personnel-preview.pdf');
     const path = await download.path();
@@ -186,6 +198,7 @@ test('real employee proposal -> owner approval -> archived PDF/Excel, with priva
     expect(pdf.getPageCount()).toBeGreaterThan(0);
     expect(h.files.size).toBe(1);
     await expect(p.getByText(/Version 1 ·/)).toBeVisible();
+    await p.getByLabel('Format des relevés').selectOption('xlsx');
     const [excel] = await Promise.all([
       p.waitForEvent('download'),
       p.getByRole('button', { name: 'Générer Excel', exact: true }).click(),
@@ -288,16 +301,15 @@ test('manager saves a weekly plan, exports PDF/Excel and opens WhatsApp without 
   try {
     await p.goto('http://127.0.0.1:5180/admin/personnel');
     await expect(p.locator('.hr-day-editor')).toBeVisible();
-    await p.getByRole('button', { name: 'Programme hebdomadaire', exact: true }).click();
-    await p.getByLabel('Semaine du lundi', { exact: true }).fill('2026-11-23');
-    await expect(p.getByLabel('Statut — 2026-11-23')).toBeEnabled();
-    await p.getByLabel('Statut — 2026-11-23').selectOption('work');
-    await p.getByLabel('Arrivée 2026-11-23 — heure', { exact: true }).selectOption('10');
-    await p.getByLabel('Départ 2026-11-23 — heure', { exact: true }).selectOption('18');
-    await p.getByLabel('Statut — 2026-11-24').selectOption('rest');
-    await p.getByLabel('Consigne pour la semaine').fill('Préparer les boissons.');
-    await p.getByRole('button', { name: 'Enregistrer le programme', exact: true }).click();
-    await expect(p.getByText(/Programme hebdomadaire enregistré/)).toBeVisible();
+    await p.getByRole('button', { name: 'Planning', exact: true }).click();
+    await setDate(p, 'Semaine du lundi', '2026-11-23');
+    await expect(p.getByLabel('Statut — 23/11/2026')).toBeEnabled();
+    await p.getByLabel('Statut — 23/11/2026').selectOption('work');
+    await p.getByLabel('Arrivée 23/11/2026 — heure', { exact: true }).selectOption('10');
+    await p.getByLabel('Départ 23/11/2026 — heure', { exact: true }).selectOption('18');
+    await p.getByLabel('Statut — 24/11/2026').selectOption('rest');
+    await p.getByLabel('Consigne pour la période').fill('Préparer les boissons.');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
     const [pdf] = await Promise.all([
       p.waitForEvent('download'),
       p.getByRole('button', { name: 'Télécharger PDF', exact: true }).click(),
@@ -348,10 +360,277 @@ test('manager saves a weekly plan, exports PDF/Excel and opens WhatsApp without 
     expect(await p.evaluate(() => (window as any).__sharedPlanning)).toMatch(/\.xlsx$/);
     await p.reload();
     await expect(p.locator('.hr-day-editor')).toBeVisible();
-    await p.getByRole('button', { name: 'Programme hebdomadaire', exact: true }).click();
-    await expect(p.getByLabel('Statut — 2026-11-23')).toHaveValue('work');
+    await p.getByRole('button', { name: 'Planning', exact: true }).click();
+    await setDate(p, 'Semaine du lundi', '2026-11-23');
+    await expect(p.getByLabel('Statut — 23/11/2026')).toHaveValue('work');
     expect((await h.rpc('export_backup', {}, true)).days.length).toBe(0);
     await p.screenshot({ path: 'test-results/planning-mobile.png', fullPage: true });
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('custom accountant periods download independent French files for multiple employees', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    const dash: any = await h.rpc('dashboard', { month: '2026-11' }, true),
+      [a, b] = dash.employees;
+    const hours = {
+      kind: 'work',
+      arrival: '22:00',
+      departure: '06:00',
+      breakStart: '23:30',
+      breakEnd: '00:30',
+      overnight: true,
+      note: 'Poste de nuit',
+    };
+    await h.rpc(
+      'day_save',
+      { employeeId: a.id, date: '2026-11-30', version: 0, mode: 'approve', hours },
+      true,
+    );
+    await h.rpc(
+      'day_save',
+      {
+        employeeId: b.id,
+        date: '2026-12-01',
+        version: 0,
+        mode: 'approve',
+        hours: {
+          ...hours,
+          arrival: '09:00',
+          departure: '17:00',
+          breakStart: '12:00',
+          breakEnd: '13:00',
+          overnight: false,
+        },
+      },
+      true,
+    );
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'Rapports', exact: true }).click();
+    await setDate(p, 'Du', '2026-12-01');
+    await setDate(p, 'Au', '2026-12-02');
+    await p.getByRole('button', { name: 'Tous les employés actifs' }).click();
+    const [download] = await Promise.all([
+      p.waitForEvent('download'),
+      p.getByRole('button', { name: 'Générer le PDF', exact: true }).click(),
+    ]);
+    const { unzipSync } = await import('fflate'),
+      files = unzipSync(readFileSync((await download.path())!));
+    expect(Object.keys(files)).toHaveLength(2);
+    for (const bytes of Object.values(files))
+      expect((await PDFDocument.load(bytes)).getPageCount()).toBeGreaterThan(0);
+    await expect(p.getByText(/2 relevé\(s\) téléchargé/)).toBeVisible();
+    const reports = (await h.rpc('export_backup', {}, true)).reports;
+    expect(
+      reports.every(
+        (r: any) => r.snapshot.startDate === '2026-12-01' && r.snapshot.endDate === '2026-12-02',
+      ),
+    ).toBe(true);
+    await p.getByLabel('Format des relevés').selectOption('xlsx');
+    const [excel] = await Promise.all([
+      p.waitForEvent('download'),
+      p.getByRole('button', { name: 'Générer Excel', exact: true }).click(),
+    ]);
+    const sheets = unzipSync(readFileSync((await excel.path())!));
+    for (const bytes of Object.values(sheets)) {
+      const xml = Buffer.from(unzipSync(bytes)['xl/worksheets/sheet1.xml']).toString();
+      expect(xml).toContain('01/12/2026');
+      expect(xml).toContain('02/12/2026');
+      expect(xml).not.toContain('2026-12-01');
+    }
+    expect(await p.locator('.hr-app').evaluate((e) => e.scrollWidth <= innerWidth)).toBe(true);
+    await p.screenshot({
+      path: 'test-results/personnel-period-reports-mobile.png',
+      fullPage: true,
+    });
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('editing hours stays responsive during a slow save, navigation flushes drafts, and failed saves recover after reload', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  let fail = false,
+    hold = false,
+    started = false,
+    release = () => {};
+  try {
+    await p.route('**/rest/v1/rpc/personnel_api', async (route) => {
+      const { action, payload } = route.request().postDataJSON();
+      if (action === 'day_save' && payload.mode === 'draft') {
+        if (fail) {
+          await route.abort('failed');
+          return;
+        }
+        if (hold) {
+          started = true;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+      }
+      await route.fallback();
+    });
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await month(p);
+    await p.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
+    hold = true;
+    await p.getByLabel('Arrivée — heure', { exact: true }).selectOption('09');
+    await expect.poll(() => started).toBe(true);
+    await expect(p.getByLabel('Départ — heure', { exact: true })).toBeEnabled();
+    await p.getByLabel('Départ — heure', { exact: true }).selectOption('17');
+    release();
+    hold = false;
+    await p.getByRole('button', { name: 'samedi 03/01/2026', exact: true }).click();
+    await expect(p.locator('.hr-editor-heading h2')).toHaveText('samedi 03/01/2026');
+    await p.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
+    await expect(p.getByLabel('Départ — heure', { exact: true })).toHaveValue('17');
+    await expect(p.locator('.hr-stats strong').first()).toHaveText('0 h 00');
+    fail = true;
+    await p
+      .getByLabel('Remarque', { exact: true })
+      .fill('Brouillon préservé après une panne réseau');
+    await expect(p.getByText(/Échec de la sauvegarde/)).toBeVisible();
+    p.on('dialog', (dialog) => dialog.accept());
+    await p.reload();
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await month(p);
+    await p.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
+    await expect(p.getByLabel('Remarque', { exact: true })).toHaveValue(
+      'Brouillon préservé après une panne réseau',
+    );
+    fail = false;
+    await p.getByRole('button', { name: 'Enregistrer le brouillon', exact: true }).click();
+    await expect(
+      p.getByText('Brouillon enregistré automatiquement.', { exact: true }),
+    ).toBeVisible();
+  } finally {
+    release();
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('monthly future planning copies a week and never counts planned work until explicit owner confirmation', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    const dash: any = await h.rpc('dashboard', { month: '2026-11' }, true),
+      eid = dash.employees[0].id;
+    await h.rpc(
+      'save',
+      {
+        employeeId: eid,
+        week: '2026-11-23',
+        version: 0,
+        note: 'Service prévu',
+        days: Array.from({ length: 7 }, (_, i) => ({
+          date: 'ignored',
+          hours:
+            i === 0
+              ? {
+                  kind: 'work',
+                  arrival: '09:00',
+                  departure: '17:00',
+                  breakStart: '12:00',
+                  breakEnd: '12:30',
+                  overnight: false,
+                  note: '',
+                }
+              : null,
+        })),
+      },
+      true,
+      true,
+    );
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'Planning', exact: true }).click();
+    await p.getByLabel('Vue du planning').selectOption('month');
+    await p.getByLabel('Mois', { exact: true }).selectOption('01');
+    await p.getByLabel('Année', { exact: true }).selectOption('2027');
+    await expect(p.getByLabel('Statut — 04/01/2027')).toBeVisible();
+    await p.getByText('Copier une semaine enregistrée', { exact: true }).click();
+    await setDate(p, 'Semaine à copier', '2026-11-23');
+    let releaseCopy = () => {},
+      copyStarted = false;
+    await p.route('**/rest/v1/rpc/personnel_planning', async (route) => {
+      copyStarted = true;
+      await new Promise<void>((resolve) => {
+        releaseCopy = resolve;
+      });
+      await route.fallback();
+    });
+    await p.getByRole('button', { name: 'Copier dans la période affichée' }).click();
+    await expect(p.getByLabel('Vue du planning')).toBeDisabled();
+    await expect(p.getByLabel('Mois', { exact: true })).toBeDisabled();
+    await expect.poll(() => copyStarted).toBe(true);
+    releaseCopy();
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    const backup: any = await h.rpc('export_backup', {}, true);
+    expect(backup.days).toHaveLength(0);
+    const planned = (
+      await h.rpc(
+        'get',
+        { employeeId: eid, startDate: '2027-01-01', endDate: '2027-01-31' },
+        true,
+        'personnel_planning_period',
+      )
+    ).plans;
+    expect(
+      planned
+        .flatMap((w: any) => w.days)
+        .filter((d: any) => d.date.startsWith('2027-01') && d.hours?.kind === 'work'),
+    ).toHaveLength(4);
+    await p.getByLabel('Format du programme').selectOption('xlsx');
+    const [excel] = await Promise.all([
+      p.waitForEvent('download'),
+      p.getByRole('button', { name: 'Télécharger Excel', exact: true }).click(),
+    ]);
+    const { unzipSync } = await import('fflate');
+    const xml = Buffer.from(
+      unzipSync(readFileSync((await excel.path())!))['xl/worksheets/sheet1.xml'],
+    ).toString();
+    expect(xml).toContain('04/01/2027');
+    await p.getByRole('button', { name: 'Heures travaillées', exact: true }).click();
+    await p.getByLabel('Mois', { exact: true }).selectOption('11');
+    await p.getByRole('button', { name: 'lundi 23/11/2026', exact: true }).click();
+    await expect(
+      p.getByText('Horaires planifiés — non comptabilisés', { exact: true }),
+    ).toBeVisible();
+    await p
+      .getByRole('button', {
+        name: 'Reprendre le prévu pour vérifier les heures réelles',
+        exact: true,
+      })
+      .click();
+    await expect(p.locator('.hr-duration strong')).toHaveText('7 h 30');
+    await p.getByRole('button', { name: 'Valider ces horaires', exact: true }).click();
+    await expect(p.getByText('Horaires validés.', { exact: true })).toBeVisible();
+    await expect(p.locator('.hr-stats strong').first()).toHaveText('7 h 30');
   } finally {
     await context.close();
     await h.db.close();

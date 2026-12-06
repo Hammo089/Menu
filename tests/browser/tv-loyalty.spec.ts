@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 const menu = JSON.parse(readFileSync(new URL('../../src/data/menu.json', import.meta.url), 'utf8'));
 test.use({ baseURL: 'http://127.0.0.1:5180' });
-test('owner publishes bilingual TV loyalty controls; TV loads edits and restores space when hidden', async ({
+test('owner publishes French TV loyalty controls; TV loads edits and restores space when hidden', async ({
   page,
 }) => {
   let content = structuredClone(menu),
@@ -38,13 +38,12 @@ test('owner publishes bilingual TV loyalty controls; TV loads edits and restores
     await r.fulfill({ json: { content, revision } });
   });
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'شاشة التلفزيون', exact: true }).click();
-  await page.getByLabel('العنوان', { exact: true }).fill('Rejoignez Blanco !');
-  await page.getByLabel('رابط رمز QR', { exact: true }).fill('https://example.com/club');
-  await page.getByLabel('مكان الشريط').selectOption('top');
-  await page.getByLabel('جهة رمز QR').selectOption('right');
-  await page.getByLabel('لون خلفية الشريط').fill('#cde0cb');
-  await page.getByRole('button', { name: 'FR', exact: true }).click();
+  await page.getByRole('button', { name: 'Écran TV', exact: true }).click();
+  await page.getByLabel('Titre', { exact: true }).fill('Rejoignez Blanco !');
+  await page.getByLabel('Destination du QR', { exact: true }).fill('https://example.com/club');
+  await page.getByLabel('Position du bandeau').selectOption('top');
+  await page.getByLabel('Côté du QR').selectOption('right');
+  await page.getByLabel('Fond du bandeau').fill('#cde0cb');
   await expect(page.getByLabel('Titre', { exact: true })).toHaveValue('Rejoignez Blanco !');
   await page.getByRole('button', { name: 'Publier les modifications', exact: true }).click();
   await expect(
@@ -56,17 +55,17 @@ test('owner publishes bilingual TV loyalty controls; TV loads edits and restores
   await expect(page.locator('.tv-stage')).toHaveAttribute('data-loyalty-position', 'top');
   await expect(page.locator('.tv-loyalty')).toHaveAttribute('data-qr-side', 'right');
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'شاشة التلفزيون', exact: true }).click();
-  await page.getByLabel('إظهار رمز QR', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Écran TV', exact: true }).click();
+  await page.getByLabel('Afficher le QR', { exact: true }).uncheck();
   await expect(page.locator('.tv-loyalty-preview img')).toHaveCount(0);
-  await page.getByRole('button', { name: 'نشر التعديلات', exact: true }).click();
+  await page.getByRole('button', { name: 'Publier les modifications', exact: true }).click();
   await page.goto('/tv');
   await expect(page.locator('.tv-loyalty')).toBeVisible();
   await expect(page.locator('.tv-loyalty img')).toHaveCount(0);
   await page.goto('/admin');
-  await page.getByRole('button', { name: 'شاشة التلفزيون', exact: true }).click();
-  await page.getByLabel('إظهار شريط الولاء', { exact: true }).uncheck();
-  await page.getByRole('button', { name: 'نشر التعديلات', exact: true }).click();
+  await page.getByRole('button', { name: 'Écran TV', exact: true }).click();
+  await page.getByLabel('Afficher le bandeau fidélité', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Publier les modifications', exact: true }).click();
   await page.goto('/tv');
   await expect(page.locator('.tv-loyalty')).toHaveCount(0);
   expect(

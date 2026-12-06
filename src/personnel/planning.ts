@@ -4,6 +4,7 @@ import {
   emptyHours,
   fullName,
   hm,
+  frenchDate,
   kinds,
   monday,
   type Employee,
@@ -17,6 +18,7 @@ export type WeeklyPlan = {
   note: string;
   version: number;
   updated_at: string;
+  endDate?: string;
 };
 export const emptyWeek = (week: string): PlanDay[] =>
   Array.from({ length: 7 }, (_, i) => ({ date: addDays(week, i), hours: null }));
@@ -27,7 +29,7 @@ export function planRows(plan: WeeklyPlan): unknown[][] {
   return plan.days.map((d) => {
     const h = d.hours;
     return [
-      d.date,
+      frenchDate(d.date),
       new Intl.DateTimeFormat('fr-FR', { weekday: 'long', timeZone: 'UTC' }).format(
         new Date(d.date + 'T12:00Z'),
       ),
@@ -48,7 +50,7 @@ export function whatsappUrl(employee: Employee, plan: WeeklyPlan) {
   else if (phone.startsWith('0')) phone = '33' + phone.slice(1);
   if (!/^[1-9][0-9]{7,14}$/.test(phone)) phone = '';
   const text = [
-    `Bonjour ${fullName(employee)}, voici votre planning Blanco du ${plan.week_start} au ${addDays(plan.week_start, 6)}.`,
+    `Bonjour ${fullName(employee)}, voici votre planning Blanco du ${frenchDate(plan.week_start)} au ${frenchDate(plan.endDate || addDays(plan.week_start, 6))}.`,
     ...planRows(plan).map(
       (r) =>
         `${r[1]} ${r[0]} : ${r[2]}${r[3] ? ' ' + r[3] + '–' + r[6] : ''}${r[4] ? ' (pause ' + r[4] + '–' + r[5] + ')' : ''}`,

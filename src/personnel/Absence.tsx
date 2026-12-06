@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { personnel } from './api';
+import DateField from './DateField';
+import { clearDraft, draftKey, readDraft, writeDraft } from './drafts';
 import { kinds, type Kind } from './core';
 export default function Absence({
   employeeId,
@@ -7,20 +9,29 @@ export default function Absence({
   date,
   onSaved,
   onBusy,
+  draftScope,
+  onBeforeSave,
 }: {
   employeeId: string;
   session?: string;
   date: string;
   onSaved: () => Promise<void>;
   onBusy: (b: boolean) => void;
+  draftScope: string;
+  onBeforeSave: () => Promise<boolean>;
 }) {
+  const key = draftKey(draftScope, 'absence', employeeId + ':' + date),
+    recovery = readDraft<{ start: string; end: string; kind: Kind; note: string }>(key)?.value;
   const [open, setOpen] = useState(false),
-    [start, setStart] = useState(date),
-    [end, setEnd] = useState(date),
-    [kind, setKind] = useState<Kind>('paid_leave'),
-    [note, setNote] = useState(''),
+    [start, setStart] = useState(recovery?.start || date),
+    [end, setEnd] = useState(recovery?.end || date),
+    [kind, setKind] = useState<Kind>(recovery?.kind || 'paid_leave'),
+    [note, setNote] = useState(recovery?.note || ''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) writeDraft(key, 0, { start, end, kind, note });
+  }, [open, start, end, kind, note]);
   return (
     <section className="hr-card hr-absence">
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -30,6 +41,11 @@ export default function Absence({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (!start || !end || end < start) {
+              setError('Choisissez une période valide (Du / Au).');
+              return;
+            }
+            if (!(await onBeforeSave())) return;
             setBusy(true);
             onBusy(true);
             setError('');
@@ -42,6 +58,7 @@ export default function Absence({
                 kind,
                 note,
               });
+              clearDraft(key);
               await onSaved();
               setOpen(false);
             } catch (e) {
@@ -53,29 +70,28 @@ export default function Absence({
           }}
         >
           <p>
+            Les modifications de ce formulaire sont conservées localement jusqu’à votre envoi ou
+            validation.
+          </p>
+          <p>
             Les journées déjà renseignées ne seront pas écrasées. Toute la période est annulée en
             cas de conflit.
           </p>
           <div className="hr-profile-grid">
-            <label>
-              Premier jour
-              <input
-                type="date"
-                required
-                value={start}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </label>
-            <label>
-              Dernier jour inclus
-              <input
-                type="date"
-                required
-                min={start}
-                value={end}
-                onChange={(e) => setEnd(e.target.value)}
-              />
-            </label>
+            <DateField
+              label="Premier jour"
+              required
+              disabled={busy}
+              value={start}
+              onChange={setStart}
+            />
+            <DateField
+              label="Dernier jour inclus"
+              required
+              disabled={busy}
+              value={end}
+              onChange={setEnd}
+            />
           </div>
           <label>
             Type d’absence
@@ -98,6 +114,19 @@ export default function Absence({
               {error}
             </p>
           )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              clearDraft(key);
+              setOpen(false);
+              setStart(date);
+              setEnd(date);
+              setNote('');
+            }}
+          >
+            Annuler le brouillon d’absence
+          </button>
           <button className="hr-primary" disabled={busy}>
             {session ? 'Envoyer la période pour validation' : 'Valider la période'}
           </button>

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { personnel } from './api';
+import { draftKey, readDraft, writeDraft, clearDraft, type RegisterFlush } from './drafts';
 import {
   calculate,
+  dateLabel,
   emptyHours,
   holidays,
   hm,
@@ -10,6 +12,12 @@ import {
   type Hours,
   type Kind,
 } from './core';
+const hourOptions = Array.from({ length: 24 }, (_, i) => (
+  <option key={i}>{String(i).padStart(2, '0')}</option>
+));
+const minuteOptions = Array.from({ length: 60 }, (_, i) => (
+  <option key={i}>{String(i).padStart(2, '0')}</option>
+));
 export function Clock({
   label,
   value,
@@ -32,9 +40,7 @@ export function Clock({
           onChange={(e) => onChange(e.target.value ? e.target.value + ':' + (m || '00') : '')}
         >
           <option value="">Heure</option>
-          {Array.from({ length: 24 }, (_, i) => (
-            <option key={i}>{String(i).padStart(2, '0')}</option>
-          ))}
+          {hourOptions}
         </select>
         <span>:</span>
         <select
@@ -45,9 +51,7 @@ export function Clock({
           <option value="" disabled>
             Min.
           </option>
-          {Array.from({ length: 60 }, (_, i) => (
-            <option key={i}>{String(i).padStart(2, '0')}</option>
-          ))}
+          {minuteOptions}
         </select>
       </div>
     </fieldset>
@@ -62,6 +66,10 @@ export default function DayEditor({
   onDirty,
   onReload,
   carried = 0,
+  draftScope,
+  onRegisterFlush,
+  onBusy,
+  planned,
 }: {
   date: string;
   day: Day | undefined;
@@ -71,22 +79,46 @@ export default function DayEditor({
   onDirty: (dirty: boolean) => void;
   onReload: () => void;
   carried?: number;
+  draftScope: string;
+  onRegisterFlush: RegisterFlush;
+  onBusy: (busy: boolean) => void;
+  planned?: Hours | null;
 }) {
-  const [hours, setHours] = useState<Hours>(() => day?.proposed || day?.approved || emptyHours()),
-    [withPause, setWithPause] = useState(!!(day?.proposed || day?.approved)?.breakStart),
+  const key = draftKey(draftScope, 'day', employeeId + ':' + date);
+  const recovery = useRef(readDraft<{ hours: Hours; withPause: boolean }>(key));
+  const recoverable =
+    recovery.current?.version === (day?.version || 0) ? recovery.current.value : null;
+  const [hours, setHours] = useState<Hours>(
+      () => recoverable?.hours || day?.proposed || day?.approved || emptyHours(),
+    ),
+    [withPause, setWithPause] = useState(
+      recoverable?.withPause ?? !!(day?.proposed || day?.approved)?.breakStart,
+    ),
     [note, setNote] = useState(''),
-    [error, setError] = useState(''),
-    [status, setStatus] = useState(''),
-    [busy, setBusy] = useState(false);
+    [error, setError] = useState(
+      recovery.current && !recoverable
+        ? 'Un brouillon local plus ancien a été conservé. Rechargez les données avant de le reprendre.'
+        : '',
+    ),
+    [staleDraft, setStaleDraft] = useState(
+      recovery.current && !recoverable ? recovery.current.value : null,
+    ),
+    [status, setStatus] = useState(
+      recoverable ? 'Brouillon local récupéré. Sauvegarde en cours…' : '',
+    ),
+    [busy, setBusy] = useState(false),
+    [savingMode, setSavingMode] = useState('draft');
   const version = useRef(day?.version || 0),
-    generation = useRef(0),
-    dirty = useRef(false),
+    dirty = useRef(!!recoverable),
     latest = useRef(hours),
-    saved = useRef(''),
+    pauseRef = useRef(withPause),
     timer = useRef<ReturnType<typeof setTimeout> | null>(null),
-    writing = useRef(false),
-    mounted = useRef(true);
-  const admin = !session;
+    writing = useRef<Promise<boolean> | null>(null),
+    mounted = useRef(true),
+    saveRef = useRef<(mode: 'draft' | 'submit' | 'approve') => Promise<boolean>>(async () => false);
+  pauseRef.current = withPause;
+  const admin = !session,
+    locked = busy && savingMode !== 'draft';
   let preview = '';
   try {
     preview = hm(calculate(date, hours).minutes);
@@ -95,89 +127,126 @@ export default function DayEditor({
   }
   useEffect(() => {
     mounted.current = true;
+    onRegisterFlush(async () => {
+      while (writing.current || dirty.current) {
+        if (writing.current) {
+          if (!(await writing.current)) return false;
+        } else if (!(await saveRef.current('draft'))) return false;
+      }
+      return true;
+    });
+    if (recoverable) {
+      onDirty(true);
+      schedule();
+    }
     return () => {
       mounted.current = false;
       if (timer.current) clearTimeout(timer.current);
-      generation.current++;
+      onRegisterFlush(null);
     };
   }, []);
-  async function save(mode: 'draft' | 'submit' | 'approve') {
-    if (writing.current) return;
-    writing.current = true;
+  async function save(mode: 'draft' | 'submit' | 'approve'): Promise<boolean> {
+    if (timer.current) clearTimeout(timer.current);
+    while (writing.current) {
+      if (!(await writing.current)) return false;
+    }
+    const submitted = { ...latest.current },
+      pause = pauseRef.current;
+    if (mode === 'draft' && !dirty.current) return true;
     onDirty(true);
+    if (mode !== 'draft') onBusy(true);
+    setSavingMode(mode);
     setBusy(true);
     setError('');
-    if (timer.current) clearTimeout(timer.current);
-    const ticket = ++generation.current,
-      submitted = latest.current;
-    let success = false;
-    try {
-      if (
-        mode !== 'draft' &&
-        withPause &&
-        submitted.kind === 'work' &&
-        (!submitted.breakStart || !submitted.breakEnd)
-      )
-        throw new Error('Renseignez le début et la fin de pause.');
-      const data = await personnel(session ? 'employee_save' : 'day_save', {
-        employeeId,
-        session,
-        date,
-        version: version.current,
-        hours: submitted,
-        mode,
-        reviewNote: note,
-      });
-      success = true;
-      version.current = data.day.version;
-      saved.current = JSON.stringify(submitted);
-      dirty.current = JSON.stringify(latest.current) !== saved.current;
-      if (mounted.current && ticket === generation.current) {
-        onSaved(data.day);
-        setStatus(
-          mode === 'draft'
-            ? 'Brouillon enregistré automatiquement.'
-            : mode === 'submit'
-              ? 'Envoyé à la direction.'
-              : 'Horaires validés.',
-        );
-        if (mode !== 'draft') {
-          setHours(data.day.proposed || data.day.approved || emptyHours());
-          dirty.current = false;
+    const operation = (async () => {
+      try {
+        if (
+          mode !== 'draft' &&
+          pause &&
+          submitted.kind === 'work' &&
+          (!submitted.breakStart || !submitted.breakEnd)
+        )
+          throw new Error('Renseignez le début et la fin de pause.');
+        const data = await personnel(session ? 'employee_save' : 'day_save', {
+          employeeId,
+          session,
+          date,
+          version: version.current,
+          hours: submitted,
+          mode,
+          reviewNote: note,
+        });
+        version.current = data.day.version;
+        dirty.current =
+          JSON.stringify(latest.current) !== JSON.stringify(submitted) ||
+          pauseRef.current !== pause;
+        if (!dirty.current) clearDraft(key);
+        else
+          writeDraft(key, version.current, { hours: latest.current, withPause: pauseRef.current });
+        if (mounted.current) {
+          onSaved(data.day);
+          setStatus(
+            mode === 'draft'
+              ? 'Brouillon enregistré automatiquement.'
+              : mode === 'submit'
+                ? 'Envoyé à la direction.'
+                : 'Horaires validés.',
+          );
+          if (mode !== 'draft') {
+            latest.current = data.day.proposed || data.day.approved || emptyHours();
+            setHours(latest.current);
+            setWithPause(!!latest.current.breakStart);
+            dirty.current = false;
+            clearDraft(key);
+          }
+          onDirty(dirty.current);
         }
-        onDirty(dirty.current);
+        return true;
+      } catch (e) {
+        if (mounted.current) {
+          setError((e as Error).message);
+          setStatus('Échec de la sauvegarde. La saisie locale est conservée.');
+        }
+        return false;
+      } finally {
+        writing.current = null;
+        if (mode !== 'draft') onBusy(false);
+        if (mounted.current) {
+          setBusy(false);
+          onDirty(dirty.current);
+        }
       }
-    } catch (e) {
-      if (mounted.current) setError((e as Error).message);
-    } finally {
-      writing.current = false;
-      if (mounted.current) {
-        setBusy(false);
-        onDirty(dirty.current);
-      }
-      if (success && dirty.current && mounted.current && mode === 'draft') schedule();
-    }
+    })();
+    writing.current = operation;
+    const success = await operation;
+    if (success && dirty.current && mounted.current && mode === 'draft') schedule();
+    return success;
   }
+  saveRef.current = save;
   function schedule() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      if (!writing.current && dirty.current) void save('draft');
-    }, 1200);
+      if (dirty.current) void saveRef.current('draft');
+    }, 650);
   }
   function change(patch: Partial<Hours>) {
-    setHours((old) => {
-      const value = { ...old, ...patch };
-      latest.current = value;
-      dirty.current = true;
-      return value;
-    });
+    const value = { ...latest.current, ...patch };
+    latest.current = value;
+    setHours(value);
+    dirty.current = true;
+    writeDraft(key, version.current, { hours: value, withPause: pauseRef.current });
     onDirty(true);
     setStatus('Modification en cours…');
     schedule();
   }
   async function decision(value: 'approve' | 'return' | 'discard') {
+    while (writing.current) {
+      if (!(await writing.current)) return;
+    }
     if (timer.current) clearTimeout(timer.current);
     onDirty(true);
+    onBusy(true);
+    setSavingMode('decision');
     setBusy(true);
     setError('');
     try {
@@ -192,8 +261,10 @@ export default function DayEditor({
       version.current = data.day.version;
       dirty.current = false;
       onDirty(false);
+      clearDraft(key);
       latest.current = data.day.proposed || data.day.approved || emptyHours();
       setHours(latest.current);
+      setWithPause(!!latest.current.breakStart);
       onSaved(data.day);
       setStatus(
         value === 'return'
@@ -203,8 +274,9 @@ export default function DayEditor({
             : 'Demande validée.',
       );
     } catch (e) {
-      setError((e as Error).message);
+      if (mounted.current) setError((e as Error).message);
     } finally {
+      onBusy(false);
       if (mounted.current) {
         setBusy(false);
         onDirty(dirty.current);
@@ -216,13 +288,62 @@ export default function DayEditor({
     <section className="hr-day-editor">
       <div className="hr-editor-heading">
         <span>JOURNÉE</span>
-        <h2>
-          {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'full', timeZone: 'UTC' }).format(
-            new Date(date + 'T12:00Z'),
-          )}
-        </h2>
+        <h2>{dateLabel(date)}</h2>
         {holiday && <p className="hr-holiday">✦ {holiday} — les heures restent à déclarer.</p>}
       </div>
+      {staleDraft && (
+        <div className="hr-notice">
+          <p>
+            Un brouillon local plus ancien est disponible. Les données actuelles restent affichées.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              pauseRef.current = staleDraft.withPause;
+              setWithPause(staleDraft.withPause);
+              change(staleDraft.hours);
+              setStaleDraft(null);
+              setError('');
+            }}
+          >
+            Reprendre le brouillon local pour vérification
+          </button>
+        </div>
+      )}
+      {planned && (
+        <div className="hr-plan-reference">
+          <strong>Horaires planifiés — non comptabilisés</strong>
+          <p>
+            {planned.kind === 'work'
+              ? `${planned.arrival}–${planned.departure}${planned.overnight ? ' (+1j)' : ''}${planned.breakStart ? ` · Pause ${planned.breakStart}–${planned.breakEnd}` : ''}`
+              : kinds[planned.kind]}
+          </p>
+          <button
+            type="button"
+            disabled={
+              busy ||
+              date >
+                new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(new Date())
+            }
+            onClick={() => {
+              if (
+                !dirty.current ||
+                confirm('Remplacer la saisie locale par les horaires prévus ?')
+              ) {
+                setWithPause(!!planned.breakStart);
+                pauseRef.current = !!planned.breakStart;
+                change({ ...planned });
+              }
+            }}
+          >
+            Reprendre le prévu pour vérifier les heures réelles
+          </button>
+          <small>
+            Vérifiez ou corrigez, puis validez explicitement. Aucune validation automatique.
+          </small>
+        </div>
+      )}
       {carried > 0 && (
         <p className="hr-notice">
           Report validé du poste de la veille : {hm(carried)}. Saisissez ici uniquement un nouveau
@@ -238,7 +359,7 @@ export default function DayEditor({
       <label>
         Type de journée
         <select
-          disabled={busy}
+          disabled={locked}
           value={hours.kind}
           onChange={(e) => change({ kind: e.target.value as Kind })}
         >
@@ -256,20 +377,20 @@ export default function DayEditor({
               label="Arrivée"
               value={hours.arrival}
               onChange={(arrival) => change({ arrival })}
-              disabled={busy}
+              disabled={locked}
             />
             <Clock
               label="Départ"
               value={hours.departure}
               onChange={(departure) => change({ departure })}
-              disabled={busy}
+              disabled={locked}
             />
           </div>
           <label className="hr-check">
             <input
               type="checkbox"
               checked={hours.overnight}
-              disabled={busy}
+              disabled={locked}
               onChange={(e) => change({ overnight: e.target.checked })}
             />
             Le départ est le lendemain
@@ -278,10 +399,12 @@ export default function DayEditor({
             <input
               type="checkbox"
               checked={withPause}
-              disabled={busy}
+              disabled={locked}
               onChange={(e) => {
                 setWithPause(e.target.checked);
-                if (!e.target.checked) change({ breakStart: '', breakEnd: '' });
+                pauseRef.current = e.target.checked;
+                if (e.target.checked) change({});
+                else change({ breakStart: '', breakEnd: '' });
               }}
             />
             Avec une pause
@@ -292,13 +415,13 @@ export default function DayEditor({
                 label="Début pause"
                 value={hours.breakStart}
                 onChange={(breakStart) => change({ breakStart })}
-                disabled={busy}
+                disabled={locked}
               />
               <Clock
                 label="Fin pause"
                 value={hours.breakEnd}
                 onChange={(breakEnd) => change({ breakEnd })}
-                disabled={busy}
+                disabled={locked}
               />
             </div>
           )}
@@ -311,9 +434,10 @@ export default function DayEditor({
       <label>
         Remarque
         <textarea
+          aria-label="Remarque"
           maxLength={1000}
           value={hours.note}
-          disabled={busy}
+          disabled={locked}
           onChange={(e) => change({ note: e.target.value })}
         />
       </label>
@@ -391,8 +515,11 @@ export default function DayEditor({
           if (
             !dirty.current ||
             confirm('Abandonner les modifications locales et recharger la journée ?')
-          )
+          ) {
+            clearDraft(key);
+            if (timer.current) clearTimeout(timer.current);
             onReload();
+          }
         }}
       >
         Recharger cette journée
