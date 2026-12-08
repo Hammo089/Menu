@@ -65,3 +65,15 @@ Les brouillons de journée se sauvegardent après 650 ms de pause ; le planning 
 En cas de coupure, les brouillons sont conservés dans sessionStorage, séparés par administrateur/session et employé ; ils survivent au rechargement dans le même onglet, pas à la fermeture complète du navigateur. Un brouillon dont la version correspond au serveur est repris automatiquement. Un brouillon plus ancien reste disponible via **Reprendre le brouillon local pour vérification**, sans écraser automatiquement les données récentes. Les formulaires d’absence conservent aussi leur saisie locale avant envoi. La déconnexion explicite efface ces brouillons locaux. Une fiche personnelle modifiée exige un enregistrement avant de changer de page.
 
 Migration additive : `20261206102845_personnel_periods_reliability.sql`. Les wrappers publics `personnel_reporting` et `personnel_planning_period` sont invoker, réservés à authenticated ; leurs fonctions privées vérifient toujours `menu_admins`. Aucun accès direct aux tables privées n’est ajouté. Les anciens clients et instantanés restent compatibles.
+
+## Correctif de saisie et de planification — 08/12/2026
+
+Un horaire partiellement rempli pouvait faire échouer le calcul du lien WhatsApp pendant le rendu du planning. Le brouillon conservé provoquait à nouveau l’erreur au retour sur cette période. Ce calcul est désormais protégé : la saisie et la navigation restent disponibles, le partage attend des horaires complets. Les brouillons du navigateur sont également validés avant restauration, sans supprimer les données enregistrées.
+
+Les fins de mois n’utilisent plus `Array.prototype.at`, absent de certains navigateurs. Les dates internes et conversions Europe/Paris sont assemblées à partir de `formatToParts`, sans interpréter une date localisée comme une date ISO. Les calculs de minuit et des changements d’heure conservent leurs tests.
+
+Le bouton **Planning à l’avance** et le lien direct `/admin/personnel?view=planning` ouvrent la préparation indépendamment des propositions d’heures réelles et des archives comptables. Toucher une date future dans le calendrier ouvre aussi le planning. Le changement de salarié conserve la vue planning. Une saisie inachevée est conservée dans son brouillon local avant de changer de période ; elle n’est jamais validée ni comptabilisée par cette navigation. Si le stockage local est indisponible, la sauvegarde reste nécessaire avant de quitter afin de préserver la saisie.
+
+Le calendrier d’heures réelles n’attend plus la lecture des horaires prévus pour s’afficher. Les réponses tardives restent limitées au salarié, à la période et à la session qui les ont demandées. Une protection d’affichage en français permet de réessayer si une autre erreur survient, au lieu d’un écran blanc.
+
+Aucune migration, suppression, conversion automatique de brouillons ou modification des relevés existants n’est nécessaire pour ce correctif. Les règles de validation des heures réelles et de génération des relevés définitifs restent distinctes de la planification.

@@ -167,3 +167,29 @@ test('custom periods clip real work and breaks at both boundaries, across months
   assert.equal(c.rangeDates('2026-11-15', '2026-11-30').length, 16);
   assert.throws(() => c.rangeDates('2026-12-02', '2026-12-01'), /valide/);
 });
+
+test('internal Paris dates use numeric parts, independent of browser date punctuation', async () => {
+  const { runInNewContext } = await import('node:vm');
+  class PunctuatedDateTimeFormat extends Intl.DateTimeFormat {
+    get format() {
+      return () => {
+        throw new Error('Localized text is not an ISO date');
+      };
+    }
+  }
+  const script = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const context = {
+    exports: {},
+    Intl: { ...Intl, DateTimeFormat: PunctuatedDateTimeFormat, NumberFormat: Intl.NumberFormat },
+  };
+  runInNewContext('Array.prototype.at=undefined;' + script, context);
+  const core = context.exports;
+  assert.equal(core.parisToday(new Date('2026-12-31T23:30:00Z')), '2027-01-01');
+  assert.equal(core.monthEnd('2028-02'), '2028-02-29');
+  assert.equal(core.calculate('2026-12-08', h).minutes, 420);
+  assert.equal(core.totals([{ work_date: '2026-12-08', approved: h }], '2026-12').minutes, 420);
+  assert.throws(() => core.dates('2026-13'), /Mois invalide/);
+  assert.throws(() => core.rangeDates('2026-02-31', '2026-03-01'), /valide/);
+});

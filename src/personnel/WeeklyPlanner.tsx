@@ -6,7 +6,7 @@ import { planning, planningPeriod, download } from './api';
 import {
   addDays,
   calculate,
-  dates,
+  monthEnd,
   dateLabel,
   frenchDate,
   frenchMonth,
@@ -21,6 +21,7 @@ import {
   plannedMinutes,
   whatsappUrl,
   workHours,
+  validPlans,
   type PlanDay,
   type WeeklyPlan,
 } from './planning';
@@ -57,7 +58,7 @@ export default function WeeklyPlanner({
     [reload, setReload] = useState(0),
     [staleDraft, setStaleDraft] = useState<WeeklyPlan[] | null>(null);
   const start = mode === 'week' ? weekOf(anchor) : anchor.slice(0, 7) + '-01',
-    end = mode === 'week' ? addDays(start, 6) : dates(anchor.slice(0, 7)).at(-1)!,
+    end = mode === 'week' ? addDays(start, 6) : monthEnd(anchor.slice(0, 7)),
     key = draftKey(draftScope, 'planning', employee.id + ':' + start + ':' + end);
   const latest = useRef(plans),
     dirtyRef = useRef(false),
@@ -72,14 +73,18 @@ export default function WeeklyPlanner({
   const versionSum = (p: WeeklyPlan[]) => p.reduce((s, w) => s + w.version, 0);
   useEffect(() => {
     mounted.current = true;
-    onRegisterFlush(async () => {
-      while (writing.current || dirtyRef.current) {
-        if (writing.current) {
-          if (!(await writing.current)) return false;
-        } else if (!(await saveRef.current())) return false;
-      }
-      return true;
-    });
+    onRegisterFlush(
+      async () => {
+        while (writing.current || dirtyRef.current) {
+          if (writing.current) {
+            if (!(await writing.current)) return false;
+          } else if (!(await saveRef.current())) return false;
+        }
+        return true;
+      },
+      () =>
+        !dirtyRef.current || writeDraft(keyRef.current, versionSum(latest.current), latest.current),
+    );
     return () => {
       mounted.current = false;
       generation.current++;
@@ -99,7 +104,9 @@ export default function WeeklyPlanner({
     void planningPeriod('get', { employeeId: employee.id, startDate: start, endDate: end })
       .then((r) => {
         if (!mounted.current || generation.current !== ticket) return;
-        const draft = readDraft<WeeklyPlan[]>(key);
+        if (!validPlans(r?.plans))
+          throw new Error('Le planning reçu est incomplet. Réessayez le chargement.');
+        const draft = readDraft<WeeklyPlan[]>(key, validPlans);
         const restore = draft && draft.version === versionSum(r.plans);
         latest.current = restore ? draft.value : r.plans;
         setPlans(latest.current);
@@ -162,7 +169,8 @@ export default function WeeklyPlanner({
     }
     setBusy(true);
     setError('');
-    const operation = (async () => {
+    let operation!: Promise<boolean>;
+    operation = (async () => {
       try {
         const r = await planningPeriod('save', {
           employeeId: employee.id,
@@ -170,7 +178,21 @@ export default function WeeklyPlanner({
           endDate: end,
           plans: submitted,
         });
-        if (!mounted.current || ticket !== generation.current) return false;
+        if (!mounted.current || ticket !== generation.current) {
+          const parked = readDraft<WeeklyPlan[]>(saveKey, validPlans);
+          if (parked && parked.version === versionSum(submitted)) {
+            if (JSON.stringify(parked.value) === JSON.stringify(submitted)) clearDraft(saveKey);
+            else {
+              const adjusted = parked.value.map((w) => ({
+                ...w,
+                version:
+                  r.plans.find((v: WeeklyPlan) => v.week_start === w.week_start)?.version || 0,
+              }));
+              writeDraft(saveKey, versionSum(adjusted), adjusted);
+            }
+          }
+          return true;
+        }
         onPlanSaved(r.plans);
         const changedDuringSave = latest.current !== submitted;
         if (changedDuringSave) {
@@ -190,29 +212,42 @@ export default function WeeklyPlanner({
         setNotice('Planning enregistré automatiquement. Aucune heure réelle n’a été validée.');
         return true;
       } catch (e) {
-        if (mounted.current) {
+        if (mounted.current && ticket === generation.current) {
           setError((e as Error).message);
           setNotice('Sauvegarde non confirmée — brouillon local conservé.');
         }
         return false;
       } finally {
-        writing.current = null;
-        if (mounted.current) setBusy(false);
+        if (writing.current === operation) writing.current = null;
+        if (mounted.current && ticket === generation.current) setBusy(false);
       }
     })();
     writing.current = operation;
     const ok = await operation;
-    if (ok && dirtyRef.current && mounted.current) schedule();
+    if (ok && dirtyRef.current && mounted.current && ticket === generation.current) schedule();
     return ok;
   }
   saveRef.current = save;
   async function move(next: string, nextMode = mode) {
     if (loading.current || exporting || copying) return;
-    while (writing.current || dirtyRef.current) {
-      if (writing.current) {
-        if (!(await writing.current)) return;
-      } else if (!(await saveRef.current())) return;
+    if (
+      nextMode === mode &&
+      (mode === 'week' ? weekOf(next) === start : next.slice(0, 7) === anchor.slice(0, 7))
+    )
+      return;
+    if (dirtyRef.current && !writeDraft(key, versionSum(latest.current), latest.current)) {
+      setError(
+        'Le brouillon local ne peut pas être conservé. Enregistrez-le avant de changer de période.',
+      );
+      return;
     }
+    if (timer.current) clearTimeout(timer.current);
+    generation.current++;
+    writing.current = null;
+    setLoaded(false);
+    dirtyRef.current = false;
+    setDirty(false);
+    onDirty(false);
     setMode(nextMode);
     setAnchor(next);
   }
@@ -284,7 +319,13 @@ export default function WeeklyPlanner({
     version: Math.max(0, ...plans.map((w) => w.version)),
     updated_at: '',
   };
-  const whatsapp = whatsappUrl(employee, combined);
+  // A partial clock is a normal draft state, never a render error.
+  let whatsapp = '';
+  try {
+    whatsapp = whatsappUrl(employee, combined);
+  } catch {
+    /* Complete the draft before sharing. */
+  }
   async function exportFile(share: boolean) {
     if (exporting || !loaded) return;
     setExporting(true);
@@ -435,6 +476,11 @@ export default function WeeklyPlanner({
           {error}
         </p>
       )}
+      {!loaded && error && (
+        <button type="button" onClick={() => setReload((v) => v + 1)}>
+          Réessayer le chargement du planning
+        </button>
+      )}
       <p role="status" className="hr-save-status">
         {busy
           ? 'Enregistrement…'
@@ -516,9 +562,13 @@ export default function WeeklyPlanner({
             Partager sur WhatsApp
           </button>
         </div>
-        <a href={whatsapp} target="_blank" rel="noreferrer">
-          Ouvrir directement la conversation WhatsApp
-        </a>
+        {whatsapp ? (
+          <a href={whatsapp} target="_blank" rel="noreferrer">
+            Ouvrir directement la conversation WhatsApp
+          </a>
+        ) : (
+          <p>Complétez les horaires avant de partager ce planning. Votre brouillon est conservé.</p>
+        )}
         {exporting && <p role="status">Préparation du document…</p>}
       </div>
     </section>

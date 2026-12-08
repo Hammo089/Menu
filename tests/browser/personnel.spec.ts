@@ -636,3 +636,266 @@ test('monthly future planning copies a week and never counts planned work until 
     await h.db.close();
   }
 });
+
+test('hours open without Array.at and locale-dependent formatting, with several employees and existing hours', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await h.routes(context, true);
+  const p = await context.newPage(),
+    errors: string[] = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  try {
+    const d: any = await h.rpc('dashboard', { month: '2026-12' }, true);
+    for (const employee of d.employees)
+      await h.rpc(
+        'day_save',
+        {
+          employeeId: employee.id,
+          date: '2026-12-01',
+          version: 0,
+          mode: 'approve',
+          hours: {
+            kind: 'work',
+            arrival: '09:00',
+            departure: '17:00',
+            breakStart: '12:00',
+            breakEnd: '13:00',
+            overnight: false,
+            note: '',
+          },
+        },
+        true,
+      );
+    await context.addInitScript(() => {
+      Object.defineProperty(Array.prototype, 'at', { value: undefined, configurable: true });
+      const Native = Intl.DateTimeFormat;
+      Intl.DateTimeFormat = new Proxy(Native, {
+        construct(Target, args) {
+          const actual = Reflect.construct(Target, args);
+          return new Proxy(actual, {
+            get(target, key) {
+              const value = Reflect.get(target, key, target);
+              if (key === 'format') return (date: Date) => value(date).replaceAll(' ', '\u00a0');
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        },
+      });
+    });
+    const started = Date.now();
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    expect(Date.now() - started).toBeLessThan(8000);
+    await expect(p.locator('.hr-stats strong').first()).toHaveText('7 h 00');
+    for (const employee of d.employees) {
+      await p.getByRole('button', { name: new RegExp(employee.first_name) }).click();
+      await expect(p.locator('.hr-day-editor')).toBeVisible();
+      await p.getByRole('button', { name: 'mardi 01/12/2026', exact: true }).click();
+      await expect(p.locator('.hr-duration strong')).toHaveText('7 h 00');
+    }
+    expect(errors).toEqual([]);
+    await p.screenshot({ path: 'test-results/personnel-compatible-mobile.png', fullPage: true });
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('future planning stays independent of actual drafts, pending requests and archived accountant reports', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  const errors: string[] = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  try {
+    const d: any = await h.rpc('dashboard', { month: '2026-12' }, true),
+      [a, b] = d.employees;
+    const hours = {
+      kind: 'work',
+      arrival: '09:00',
+      departure: '17:00',
+      breakStart: '12:00',
+      breakEnd: '13:00',
+      overnight: false,
+      note: '',
+    };
+    await h.rpc(
+      'day_save',
+      { employeeId: a.id, date: '2026-11-02', version: 0, mode: 'approve', hours },
+      true,
+    );
+    const archive: any = await h.rpc(
+      'create',
+      { employeeId: a.id, startDate: '2026-11-01', endDate: '2026-11-30', requestId: randomUUID() },
+      true,
+      'personnel_reporting',
+    );
+    await h.rpc(
+      'day_save',
+      { employeeId: a.id, date: '2026-12-01', version: 0, mode: 'submit', hours },
+      true,
+    );
+    const before: any = await h.rpc('export_backup', {}, true);
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByLabel('Remarque', { exact: true }).fill('Brouillon de saisie réelle à conserver');
+    // No dependency on saving or approving this actual-hours draft.
+    await p.route('**/rest/v1/rpc/personnel_api', async (route) => {
+      if (route.request().postDataJSON().action === 'day_save') {
+        await route.abort('failed');
+        return;
+      }
+      await route.fallback();
+    });
+    await p.getByRole('button', { name: 'Planning à l’avance', exact: true }).click();
+    await expect(p.getByLabel('Vue du planning')).toBeVisible();
+    await setDate(p, 'Semaine du lundi', '2026-12-14');
+    await p.getByLabel('Statut — 14/12/2026').selectOption('work');
+    await p.getByLabel('Arrivée 14/12/2026 — heure', { exact: true }).selectOption('10');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    await p.getByRole('button', { name: 'Semaine suivante →', exact: true }).click();
+    await expect(p.getByLabel('Statut — 21/12/2026')).toBeVisible();
+    await setDate(p, 'Semaine du lundi', '2027-03-15');
+    await p.getByLabel('Statut — 15/03/2027').selectOption('work');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    await p.getByRole('button', { name: new RegExp(b.first_name) }).click();
+    await expect(p.getByLabel('Vue du planning')).toBeVisible();
+    await setDate(p, 'Semaine du lundi', '2027-02-01');
+    await p.getByLabel('Statut — 01/02/2027').selectOption('work');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    const after: any = await h.rpc('export_backup', {}, true);
+    expect(after.days).toEqual(before.days);
+    expect(after.reports).toEqual(before.reports);
+    expect(after.reports[0].id).toBe(archive.report.id);
+    const plan: any = await h.rpc(
+      'get',
+      { employeeId: a.id, startDate: '2026-12-14', endDate: '2026-12-20' },
+      true,
+      'personnel_planning_period',
+    );
+    expect(plan.plans[0].days[0].hours.arrival).toBe('10:00');
+    expect(
+      await p.evaluate(() =>
+        Object.keys(sessionStorage)
+          .filter((k) => k.includes(':day:'))
+          .some((k) =>
+            (sessionStorage.getItem(k) || '').includes('Brouillon de saisie réelle à conserver'),
+          ),
+      ),
+    ).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('incomplete planning drafts can be parked while another future week is prepared', async ({
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    await p.goto('http://127.0.0.1:5180/admin/personnel?view=planning');
+    await expect(p.getByLabel('Vue du planning')).toBeVisible();
+    await setDate(p, 'Semaine du lundi', '2026-12-14');
+    await p.getByLabel('Statut — 14/12/2026').selectOption('work');
+    await p.getByLabel('Arrivée 14/12/2026 — heure', { exact: true }).selectOption('');
+    await p.getByRole('button', { name: 'Semaine suivante →', exact: true }).click();
+    await p.getByLabel('Statut — 21/12/2026').selectOption('work');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    await p.getByRole('button', { name: '← Semaine précédente', exact: true }).click();
+    await expect(p.getByLabel('Arrivée 14/12/2026 — heure', { exact: true })).toHaveValue('');
+    await p.getByLabel('Arrivée 14/12/2026 — heure', { exact: true }).selectOption('09');
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    expect((await h.rpc('export_backup', {}, true)).days).toHaveLength(0);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('the hours calendar renders while a separate planning read is still pending', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  let release = () => {},
+    held = false;
+  try {
+    await p.route('**/rest/v1/rpc/personnel_planning_period', async (route) => {
+      held = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await route.fallback();
+    });
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect.poll(() => held).toBe(true);
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await expect(p.getByText('Chargement du dossier…', { exact: true })).toHaveCount(0);
+    release();
+  } finally {
+    release();
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('malformed cached drafts cannot crash hours, absences or future planning and are not erased', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  const errors: string[] = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  try {
+    const d: any = await h.rpc('dashboard', { month: '2026-12' }, true),
+      id = d.employees[0].id;
+    await p.clock.setFixedTime(new Date('2026-12-08T10:00Z'));
+    await context.addInitScript(
+      ({ id, owner }) => {
+        for (const [section, suffix, value] of [
+          ['day', '2026-12-08', { hours: { kind: 'work', arrival: {} }, withPause: false }],
+          ['absence', '2026-12-08', { start: {}, end: '2026-12-08', kind: 'rest', note: '' }],
+          ['planning', '2026-12-14:2026-12-20', {}],
+        ] as const)
+          sessionStorage.setItem(
+            `blanco-hr-draft:${owner}:${section}:${id}:${suffix}`,
+            JSON.stringify({ version: 0, value }),
+          );
+      },
+      { id, owner },
+    );
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'Absence / repos sur une période', exact: true }).click();
+    await expect(p.getByLabel('Premier jour — jour', { exact: true })).toBeVisible();
+    await p.getByRole('button', { name: 'Planning à l’avance', exact: true }).click();
+    await setDate(p, 'Semaine du lundi', '2026-12-14');
+    await expect(p.getByLabel('Statut — 14/12/2026')).toHaveValue('unplanned');
+    expect(
+      await p.evaluate(
+        () => Object.keys(sessionStorage).filter((k) => k.startsWith('blanco-hr-draft:')).length,
+      ),
+    ).toBe(3);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});

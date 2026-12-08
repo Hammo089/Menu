@@ -3,6 +3,8 @@ import { personnel } from './api';
 import { draftKey, readDraft, writeDraft, clearDraft, type RegisterFlush } from './drafts';
 import {
   calculate,
+  parisToday,
+  isHours,
   dateLabel,
   emptyHours,
   holidays,
@@ -70,6 +72,7 @@ export default function DayEditor({
   onRegisterFlush,
   onBusy,
   planned,
+  onOpenPlanning,
 }: {
   date: string;
   day: Day | undefined;
@@ -83,9 +86,20 @@ export default function DayEditor({
   onRegisterFlush: RegisterFlush;
   onBusy: (busy: boolean) => void;
   planned?: Hours | null;
+  onOpenPlanning?: () => void;
 }) {
   const key = draftKey(draftScope, 'day', employeeId + ':' + date);
-  const recovery = useRef(readDraft<{ hours: Hours; withPause: boolean }>(key));
+  const [localDraft] = useState(() =>
+    readDraft<{ hours: Hours; withPause: boolean }>(
+      key,
+      (value): value is { hours: Hours; withPause: boolean } =>
+        !!value &&
+        typeof value === 'object' &&
+        isHours((value as { hours: unknown }).hours) &&
+        typeof (value as { withPause: unknown }).withPause === 'boolean',
+    ),
+  );
+  const recovery = useRef(localDraft);
   const recoverable =
     recovery.current?.version === (day?.version || 0) ? recovery.current.value : null;
   const [hours, setHours] = useState<Hours>(
@@ -117,6 +131,7 @@ export default function DayEditor({
     mounted = useRef(true),
     saveRef = useRef<(mode: 'draft' | 'submit' | 'approve') => Promise<boolean>>(async () => false);
   pauseRef.current = withPause;
+  const future = date > parisToday();
   const admin = !session,
     locked = busy && savingMode !== 'draft';
   let preview = '';
@@ -127,14 +142,19 @@ export default function DayEditor({
   }
   useEffect(() => {
     mounted.current = true;
-    onRegisterFlush(async () => {
-      while (writing.current || dirty.current) {
-        if (writing.current) {
-          if (!(await writing.current)) return false;
-        } else if (!(await saveRef.current('draft'))) return false;
-      }
-      return true;
-    });
+    onRegisterFlush(
+      async () => {
+        while (writing.current || dirty.current) {
+          if (writing.current) {
+            if (!(await writing.current)) return false;
+          } else if (!(await saveRef.current('draft'))) return false;
+        }
+        return true;
+      },
+      () =>
+        !dirty.current ||
+        writeDraft(key, version.current, { hours: latest.current, withPause: pauseRef.current }),
+    );
     if (recoverable) {
       onDirty(true);
       schedule();
@@ -291,6 +311,24 @@ export default function DayEditor({
         <h2>{dateLabel(date)}</h2>
         {holiday && <p className="hr-holiday">✦ {holiday} — les heures restent à déclarer.</p>}
       </div>
+      {future && (
+        <p className="hr-notice">
+          Cette journée est à venir. Préparez les horaires dans le planning prévisionnel ; ils
+          seront confirmés après le travail effectué.
+        </p>
+      )}
+      {admin && onOpenPlanning && (
+        <div className="hr-plan-reference">
+          <strong>Préparer une semaine ou un mois à l’avance</strong>
+          <p>
+            Les horaires prévus sont enregistrés dans le planning, indépendamment des brouillons et
+            des relevés comptables.
+          </p>
+          <button type="button" onClick={onOpenPlanning}>
+            Ouvrir le planning prévisionnel
+          </button>
+        </div>
+      )}
       {staleDraft && (
         <div className="hr-notice">
           <p>
@@ -321,11 +359,7 @@ export default function DayEditor({
           </p>
           <button
             type="button"
-            disabled={
-              busy ||
-              date >
-                new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(new Date())
-            }
+            disabled={busy || date > parisToday()}
             onClick={() => {
               if (
                 !dirty.current ||
@@ -465,7 +499,7 @@ export default function DayEditor({
       <div className="hr-actions">
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || future}
           className="hr-primary"
           onClick={() => void save(admin ? 'approve' : 'submit')}
         >

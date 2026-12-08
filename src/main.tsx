@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { MenuProvider } from './store';
 import CustomerMenu from './CustomerMenu';
 import './styles.css';
+import PersonnelErrorBoundary from './personnel/ErrorBoundary';
 const Admin = lazy(() => import('./Admin'));
 const TVMenu = lazy(() => import('./TVMenu'));
 const CustomerLoyalty = lazy(() => import('./loyalty/Customer'));
@@ -15,15 +16,17 @@ const path = window.location.pathname.replace(/\/$/, '') || '/';
 function App() {
   if (['/admin/personnel', '/equipe', '/equipe/confidentialite'].includes(path))
     return (
-      <Suspense
-        fallback={
-          <div className="loading-screen">
-            Blanco<span>Un petit instant…</span>
-          </div>
-        }
-      >
-        {path === '/equipe/confidentialite' ? <PersonnelPrivacy /> : <Personnel />}
-      </Suspense>
+      <PersonnelErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="loading-screen">
+              Blanco<span>Un petit instant…</span>
+            </div>
+          }
+        >
+          {path === '/equipe/confidentialite' ? <PersonnelPrivacy /> : <Personnel />}
+        </Suspense>
+      </PersonnelErrorBoundary>
     );
   if (path === '/telecharger')
     return (

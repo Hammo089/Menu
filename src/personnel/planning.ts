@@ -7,6 +7,8 @@ import {
   frenchDate,
   kinds,
   monday,
+  isDate,
+  isHours,
   type Employee,
   type Hours,
 } from './core';
@@ -20,6 +22,32 @@ export type WeeklyPlan = {
   updated_at: string;
   endDate?: string;
 };
+export function validPlans(value: unknown): value is WeeklyPlan[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 6 &&
+    value.every(
+      (w) =>
+        w &&
+        typeof w === 'object' &&
+        typeof w.week_start === 'string' &&
+        isDate(w.week_start) &&
+        Number.isInteger(w.version) &&
+        w.version >= 0 &&
+        typeof w.note === 'string' &&
+        Array.isArray(w.days) &&
+        w.days.length === 7 &&
+        w.days.every(
+          (d: PlanDay) =>
+            d &&
+            typeof d.date === 'string' &&
+            isDate(d.date) &&
+            (d.hours === null || isHours(d.hours)),
+        ),
+    )
+  );
+}
 export const emptyWeek = (week: string): PlanDay[] =>
   Array.from({ length: 7 }, (_, i) => ({ date: addDays(week, i), hours: null }));
 export const weekOf = monday;

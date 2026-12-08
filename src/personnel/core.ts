@@ -65,7 +65,25 @@ export const emptyHours = (): Hours => ({
   overnight: false,
   note: '',
 });
+export function isHours(value: unknown): value is Hours {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const h = value as Hours;
+  return (
+    Object.prototype.hasOwnProperty.call(kinds, h.kind) &&
+    ['arrival', 'departure', 'breakStart', 'breakEnd'].every(
+      (key) => typeof h[key as keyof Hours] === 'string',
+    ) &&
+    typeof h.note === 'string' &&
+    typeof h.overnight === 'boolean'
+  );
+}
 export const iso = (d: Date) => d.toISOString().slice(0, 10);
+export function isDate(date: string) {
+  const value = new Date(date + 'T12:00:00Z');
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(value.getTime()) && iso(value) === date
+  );
+}
 export const frenchDate = (date: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.split('-').reverse().join('/') : date || '—';
 const weekdayFormat = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', timeZone: 'UTC' });
@@ -76,7 +94,7 @@ export const frenchMonth = (month: string) =>
     new Date(month + '-01T12:00Z'),
   );
 export function rangeDates(start: string, end: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start)
+  if (!isDate(start) || !isDate(end) || end < start)
     throw new Error('Choisissez une période valide (Du / Au).');
   const count =
     Math.round((Date.parse(end + 'T12:00Z') - Date.parse(start + 'T12:00Z')) / 86400000) + 1;
@@ -86,17 +104,26 @@ export function rangeDates(start: string, end: string) {
 }
 export const reportPeriod = (report: Report) => ({
   start: report.snapshot.startDate || report.snapshot.month + '-01',
-  end: report.snapshot.endDate || dates(report.snapshot.month).at(-1)!,
+  end: report.snapshot.endDate || monthEnd(report.snapshot.month),
 });
 export function addDays(date: string, n: number) {
+  if (!isDate(date) || !Number.isInteger(n))
+    throw new Error('Date invalide. Rechargez la période.');
   const d = new Date(date + 'T12:00:00Z');
   d.setUTCDate(d.getUTCDate() + n);
   return iso(d);
 }
 export function dates(month: string) {
-  const a: string[] = [];
-  for (let d = month + '-01'; d.startsWith(month); d = addDays(d, 1)) a.push(d);
-  return a;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+    throw new Error('Mois invalide. Sélectionnez une autre période.');
+  const count = new Date(
+    Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0),
+  ).getUTCDate();
+  return Array.from({ length: count }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+}
+export function monthEnd(month: string) {
+  const days = dates(month);
+  return days[days.length - 1];
 }
 export function monday(date: string) {
   const d = new Date(date + 'T12:00Z').getUTCDay();
@@ -114,15 +141,34 @@ const parisClockFormat = new Intl.DateTimeFormat('sv-SE', {
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
+  numberingSystem: 'latn',
 });
-const parisDateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' });
+const parisDateFormat = new Intl.DateTimeFormat('fr-FR', {
+  timeZone: 'Europe/Paris',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  numberingSystem: 'latn',
+});
+function isoParts(format: Intl.DateTimeFormat, value: Date) {
+  const parts = format.formatToParts(value);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
+    time: `${get('hour') === '24' ? '00' : get('hour')}:${get('minute')}`,
+  };
+}
+export const parisToday = (now = new Date()) => isoParts(parisDateFormat, now).date;
 export function parisInstant(date: string, time: string, offset = 0) {
   if (!/^\d{2}:\d{2}$/.test(time)) throw new Error('Complétez les horaires.');
   const day = addDays(date, offset),
     nominal = Date.parse(day + 'T' + time + ':00Z');
   const candidates = [60, 120]
     .map((n) => nominal - n * 60000)
-    .filter((t) => parisClockFormat.format(new Date(t)).replace(' ', 'T') === day + 'T' + time);
+    .filter((t) => {
+      const p = isoParts(parisClockFormat, new Date(t));
+      return p.date === day && p.time === time;
+    });
   if (!candidates.length)
     throw new Error('Heure inexistante lors du changement d’heure. Choisissez une autre heure.');
   return Math.max(...candidates);
@@ -177,7 +223,7 @@ export function allocations(day: Day) {
   for (const [a, b] of breaks) {
     let t = a;
     while (t < b) {
-      const date = parisDateFormat.format(new Date(t));
+      const date = parisToday(new Date(t));
       const midnight = parisInstant(addDays(date, 1), '00:00');
       const end = Math.min(midnight, b);
       result.push({ date, minutes: (end - t) / 60000 });
@@ -187,7 +233,7 @@ export function allocations(day: Day) {
   return result;
 }
 export function totals(days: Day[], month: string) {
-  return periodTotals(days, month + '-01', dates(month).at(-1)!, true);
+  return periodTotals(days, month + '-01', monthEnd(month), true);
 }
 export function periodTotals(days: Day[], start: string, end: string, fullWeeks = false) {
   const weeks: Record<string, number> = {},
@@ -222,7 +268,7 @@ export function periodTotals(days: Day[], start: string, end: string, fullWeeks 
     let t = Date.parse(h.breakStartUtc),
       breakEndInstant = Date.parse(h.breakEndUtc);
     while (t < breakEndInstant) {
-      const date = parisDateFormat.format(new Date(t));
+      const date = parisToday(new Date(t));
       const boundary = Math.min(breakEndInstant, parisInstant(addDays(date, 1), '00:00'));
       if (date >= start && date <= end) pauses += (boundary - t) / 60000;
       t = boundary;

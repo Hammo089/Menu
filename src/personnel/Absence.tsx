@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { personnel } from './api';
 import DateField from './DateField';
 import { clearDraft, draftKey, readDraft, writeDraft } from './drafts';
-import { kinds, type Kind } from './core';
+import { kinds, isDate, type Kind } from './core';
 export default function Absence({
   employeeId,
   session,
@@ -21,7 +21,18 @@ export default function Absence({
   onBeforeSave: () => Promise<boolean>;
 }) {
   const key = draftKey(draftScope, 'absence', employeeId + ':' + date),
-    recovery = readDraft<{ start: string; end: string; kind: Kind; note: string }>(key)?.value;
+    recovery = readDraft<{ start: string; end: string; kind: Kind; note: string }>(
+      key,
+      (v): v is { start: string; end: string; kind: Kind; note: string } =>
+        !!v &&
+        typeof v === 'object' &&
+        typeof (v as { start: unknown }).start === 'string' &&
+        isDate((v as { start: string }).start) &&
+        typeof (v as { end: unknown }).end === 'string' &&
+        isDate((v as { end: string }).end) &&
+        Object.prototype.hasOwnProperty.call(kinds, (v as { kind: string }).kind) &&
+        typeof (v as { note: unknown }).note === 'string',
+    )?.value;
   const [open, setOpen] = useState(false),
     [start, setStart] = useState(recovery?.start || date),
     [end, setEnd] = useState(recovery?.end || date),

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib';
 import DateField from './DateField';
 import { download, personnel, reporting } from './api';
-import { dates, frenchDate, fullName, reportPeriod, type Employee, type Report } from './core';
+import { monthEnd, frenchDate, fullName, reportPeriod, type Employee, type Report } from './core';
 type Archive = Report & { startDate: string; endDate: string };
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, '-');
 async function reportFile(report: Report, format: 'pdf' | 'xlsx') {
@@ -38,7 +38,7 @@ export default function Reports({
   onBusy: (b: boolean) => void;
 }) {
   const [start, setStart] = useState(month + '-01'),
-    [end, setEnd] = useState(dates(month).at(-1)!),
+    [end, setEnd] = useState(monthEnd(month)),
     [ids, setIds] = useState<string[]>([selected]),
     [format, setFormat] = useState<'pdf' | 'xlsx'>('pdf'),
     [busy, setBusy] = useState(false),

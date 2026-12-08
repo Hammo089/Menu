@@ -14,7 +14,8 @@ import Absence from './Absence';
 import {
   decimal,
   frenchDate,
-  dates,
+  monthEnd,
+  parisToday,
   fullName,
   hm,
   totals,
@@ -32,8 +33,7 @@ type Audit = {
   created_at: string;
 };
 type Document = { id: string; name: string; path: string; created_at: string };
-const today = () =>
-  new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(new Date());
+const today = parisToday;
 const blankEmployee = (): Employee => ({
   id: '',
   first_name: '',
@@ -79,7 +79,11 @@ export default function PersonnelApp() {
     [allDays, setAllDays] = useState<Day[]>([]),
     [archived, setArchived] = useState(false),
     [newEmployee, setNewEmployee] = useState(false);
-  const [tab, setTab] = useState('hours'),
+  const [tab, setTab] = useState(() =>
+      !employeeMode && new URLSearchParams(location.search).get('view') === 'planning'
+        ? 'planning'
+        : 'hours',
+    ),
     [audit, setAudit] = useState<Audit[]>([]),
     [plannedDays, setPlannedDays] = useState<PlanDay[]>([]),
     [documents, setDocuments] = useState<Document[]>([]),
@@ -89,8 +93,10 @@ export default function PersonnelApp() {
     [loading, setLoading] = useState(false),
     [editorEpoch, setEditorEpoch] = useState(0);
   const flush = useRef<Flush | null>(null);
-  const registerFlush = useCallback((value: Flush | null) => {
+  const park = useRef<(() => boolean) | null>(null);
+  const registerFlush = useCallback((value: Flush | null, preserve?: () => boolean) => {
     flush.current = value;
+    park.current = preserve || null;
   }, []);
   const scope = useRef(0),
     dashboardNumber = useRef(0),
@@ -181,6 +187,8 @@ export default function PersonnelApp() {
       number = ++dashboardNumber.current;
     const r = await personnel('dashboard', { month });
     if (ticket !== scope.current || number !== dashboardNumber.current) return;
+    if (!Array.isArray(r?.employees) || !Array.isArray(r?.days))
+      throw new Error('Données du personnel incomplètes. Réessayez le chargement.');
     setEmployees(r.employees);
     setAllDays(r.days);
     if (!selectedRef.current && r.employees.length)
@@ -192,25 +200,37 @@ export default function PersonnelApp() {
       auth = scope.current;
     setLoading(true);
     try {
-      const [r, plan] = await Promise.all([
-        personnel(employeeMode ? 'employee_month' : 'month', {
-          month,
-          employeeId: selected,
-          session,
-        }),
-        employeeMode
-          ? Promise.resolve({ plans: [] })
-          : planningPeriod('get', {
-              employeeId: selected,
-              startDate: month + '-01',
-              endDate: dates(month).at(-1),
-            }).catch(() => ({ plans: [] })),
-      ]);
+      const r = await personnel(employeeMode ? 'employee_month' : 'month', {
+        month,
+        employeeId: selected,
+        session,
+      });
       if (ticket !== loadNumber.current || auth !== scope.current) return;
+      if (!r?.employee || !Array.isArray(r.days))
+        throw new Error('Dossier incomplet. Réessayez le chargement.');
       setDays(r.days);
       setEmployee(r.employee);
       setAudit(r.audit || []);
-      setPlannedDays(plan.plans.flatMap((w: { days: PlanDay[] }) => w.days));
+      // A slow planning read must not delay the actual-hours calendar.
+      if (!employeeMode)
+        void planningPeriod('get', {
+          employeeId: selected,
+          startDate: month + '-01',
+          endDate: monthEnd(month),
+        })
+          .then((plan) => {
+            if (
+              ticket === loadNumber.current &&
+              auth === scope.current &&
+              Array.isArray(plan?.plans)
+            )
+              setPlannedDays(
+                plan.plans.flatMap((w: { days: PlanDay[] }) =>
+                  Array.isArray(w.days) ? w.days : [],
+                ),
+              );
+          })
+          .catch(() => {});
       setDocuments(r.documents || []);
       setError('');
     } catch (e) {
@@ -239,12 +259,19 @@ export default function PersonnelApp() {
     setDocuments([]);
     if (employeeMode ? !!session : !!signed && !!selected) void loadMonth();
   }, [employeeMode, signed, session, selected, month, authEpoch]);
-  async function canLeave() {
+  async function canLeave(preserveLocally = false) {
     if (busy || loading) {
       setNotice('Veuillez patienter pendant le chargement ou l’enregistrement.');
       return false;
     }
     if (dirty.current) {
+      if (preserveLocally && park.current?.()) {
+        dirty.current = false;
+        setNotice(
+          'Brouillon conservé séparément. Le planning reste indépendant des heures réelles.',
+        );
+        return true;
+      }
       if (!flush.current) {
         setNotice('Enregistrez la fiche avant de changer de page.');
         return false;
@@ -260,10 +287,18 @@ export default function PersonnelApp() {
     return true;
   }
   async function chooseMonth(value: string) {
-    if (!(await canLeave())) return;
+    const future = !employeeMode && value > today().slice(0, 7);
+    if (!(await canLeave(future))) return;
     setMonth(value);
     setDate(value === today().slice(0, 7) ? today() : value + '-01');
     setNotice('');
+    if (future) setTab('planning');
+  }
+  async function openPlanning(target = date) {
+    if (!(await canLeave(true))) return;
+    setNewEmployee(false);
+    setDate(target);
+    setTab('planning');
   }
   function saved(day: Day) {
     setDays((old) => [...old.filter((d) => d.work_date !== day.work_date), day]);
@@ -492,6 +527,14 @@ export default function PersonnelApp() {
                 <button
                   type="button"
                   className="hr-primary"
+                  disabled={!selected || busy || loading}
+                  onClick={() => void openPlanning()}
+                >
+                  Planning à l’avance
+                </button>
+                <button
+                  type="button"
+                  className="hr-primary"
                   onClick={async () => {
                     if (await canLeave()) {
                       setNewEmployee(true);
@@ -563,10 +606,10 @@ export default function PersonnelApp() {
                         key={e.id}
                         className={selected === e.id && !newEmployee ? 'selected' : ''}
                         onClick={async () => {
-                          if (await canLeave()) {
+                          if (await canLeave(tab === 'planning')) {
                             setSelected(e.id);
                             setNewEmployee(false);
-                            setTab('hours');
+                            setTab(tab === 'planning' ? 'planning' : 'hours');
                           }
                         }}
                       >
@@ -638,7 +681,8 @@ export default function PersonnelApp() {
                         key={v}
                         className={tab === v ? 'active' : ''}
                         onClick={async () => {
-                          if (await canLeave()) setTab(v);
+                          if (v === 'planning') await openPlanning();
+                          else if (await canLeave(tab === 'planning')) setTab(v);
                         }}
                       >
                         {n}
@@ -655,6 +699,10 @@ export default function PersonnelApp() {
                           days={days}
                           selected={date}
                           onSelect={async (d) => {
+                            if (!employeeMode && d > today()) {
+                              await openPlanning(d);
+                              return;
+                            }
                             if (await canLeave()) {
                               setDate(d);
                               setNotice('');
@@ -712,6 +760,7 @@ export default function PersonnelApp() {
                         key={selected + date + editorEpoch}
                         date={date}
                         planned={plannedDays.find((d) => d.date === date)?.hours}
+                        onOpenPlanning={employeeMode ? undefined : () => void openPlanning()}
                         draftScope={employeeMode ? session : currentOwner.current}
                         onRegisterFlush={registerFlush}
                         onBusy={setBusy}
