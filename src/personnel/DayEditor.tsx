@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { personnel } from './api';
+import { personnel, savePlannedDay } from './api';
+import type { WeeklyPlan } from './planning';
 import { draftKey, readDraft, writeDraft, clearDraft, type RegisterFlush } from './drafts';
 import {
   calculate,
@@ -73,6 +74,7 @@ export default function DayEditor({
   onBusy,
   planned,
   onOpenPlanning,
+  onPlanned,
 }: {
   date: string;
   day: Day | undefined;
@@ -87,6 +89,7 @@ export default function DayEditor({
   onBusy: (busy: boolean) => void;
   planned?: Hours | null;
   onOpenPlanning?: () => void;
+  onPlanned: (plans: WeeklyPlan[]) => void;
 }) {
   const key = draftKey(draftScope, 'day', employeeId + ':' + date);
   const [localDraft] = useState(() =>
@@ -178,7 +181,8 @@ export default function DayEditor({
     setSavingMode(mode);
     setBusy(true);
     setError('');
-    const operation = (async () => {
+    // Defer execution so the write reference exists even when a local save finishes synchronously.
+    const operation = Promise.resolve().then(async () => {
       try {
         if (
           mode !== 'draft' &&
@@ -187,6 +191,32 @@ export default function DayEditor({
           (!submitted.breakStart || !submitted.breakEnd)
         )
           throw new Error('Renseignez le début et la fin de pause.');
+        if (admin && future) {
+          if (mode === 'draft') {
+            if (!writeDraft(key, version.current, { hours: submitted, withPause: pause }))
+              throw new Error('Le brouillon local ne peut pas être conservé.');
+            dirty.current = false;
+            if (mounted.current) {
+              onDirty(false);
+              setStatus(
+                'Brouillon prévisionnel conservé sur cet appareil. Cliquez sur Enregistrer les horaires prévus pour le sauvegarder en ligne.',
+              );
+            }
+            return true;
+          }
+          calculate(date, submitted);
+          const result = await savePlannedDay(employeeId, date, submitted);
+          dirty.current = false;
+          clearDraft(key);
+          if (mounted.current) {
+            onPlanned(result.plans);
+            onDirty(false);
+            setStatus(
+              'Horaires prévus enregistrés en ligne. Ils ne sont pas comptabilisés comme des heures travaillées.',
+            );
+          }
+          return true;
+        }
         const data = await personnel(session ? 'employee_save' : 'day_save', {
           employeeId,
           session,
@@ -194,7 +224,11 @@ export default function DayEditor({
           version: version.current,
           hours: submitted,
           mode,
-          reviewNote: note,
+          reviewNote:
+            note.trim() ||
+            (admin && mode === 'approve' && day?.approved
+              ? 'Correction des horaires par la direction.'
+              : ''),
         });
         version.current = data.day.version;
         dirty.current =
@@ -236,7 +270,7 @@ export default function DayEditor({
           onDirty(dirty.current);
         }
       }
-    })();
+    });
     writing.current = operation;
     const success = await operation;
     if (success && dirty.current && mounted.current && mode === 'draft') schedule();
@@ -466,7 +500,7 @@ export default function DayEditor({
         </>
       )}
       <label>
-        Remarque
+        Remarque <small>Facultatif</small>
         <textarea
           aria-label="Remarque"
           maxLength={1000}
@@ -477,12 +511,12 @@ export default function DayEditor({
       </label>
       {admin && (
         <label>
-          Commentaire de validation / motif de correction
+          Commentaire de validation / motif de correction <small>Facultatif pour enregistrer</small>
           <textarea
             maxLength={1000}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="Obligatoire pour corriger des heures validées ou renvoyer une demande"
+            placeholder="Facultatif pour enregistrer. Un motif de correction est ajouté automatiquement si nécessaire. Pour renvoyer une demande, expliquez la correction souhaitée."
           />
         </label>
       )}
@@ -499,14 +533,18 @@ export default function DayEditor({
       <div className="hr-actions">
         <button
           type="button"
-          disabled={busy || future}
+          disabled={busy || (!admin && future)}
           className="hr-primary"
           onClick={() => void save(admin ? 'approve' : 'submit')}
         >
-          {admin ? 'Valider ces horaires' : 'Envoyer pour validation'}
+          {admin
+            ? future
+              ? 'Enregistrer les horaires prévus'
+              : 'Enregistrer les heures'
+            : 'Envoyer pour validation'}
         </button>
         <button type="button" disabled={busy} onClick={() => void save('draft')}>
-          Enregistrer le brouillon
+          {admin && future ? 'Conserver le brouillon local' : 'Enregistrer le brouillon'}
         </button>
       </div>
       {admin && day?.proposal_state === 'pending' && (

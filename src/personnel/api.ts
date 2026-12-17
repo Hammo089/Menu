@@ -1,4 +1,6 @@
 import { supabase } from '../lib';
+import { monday, addDays, type Hours } from './core';
+import { validPlans } from './planning';
 async function rpc(name: string, action: string, payload: Record<string, unknown>) {
   if (!supabase) throw new Error('Connexion au serveur indisponible.');
   const controller = new AbortController();
@@ -35,6 +37,19 @@ export const planningPeriod = (action: string, payload: Record<string, unknown> 
   rpc('personnel_planning_period', action, payload);
 export const reporting = (action: string, payload: Record<string, unknown> = {}) =>
   rpc('personnel_reporting', action, payload);
+export async function savePlannedDay(employeeId: string, date: string, hours: Hours) {
+  const startDate = monday(date),
+    endDate = addDays(startDate, 6);
+  const current = await planningPeriod('get', { employeeId, startDate, endDate });
+  const weekPlans: unknown = current?.plans;
+  if (!validPlans(weekPlans))
+    throw new Error('Le planning reçu est incomplet. Rechargez avant de réessayer.');
+  const plans = weekPlans.map((week) => ({
+    ...week,
+    days: week.days.map((day) => (day.date === date ? { ...day, hours } : day)),
+  }));
+  return planningPeriod('save', { employeeId, startDate, endDate, plans });
+}
 export const randomKey = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
     b.toString(16).padStart(2, '0'),

@@ -156,7 +156,14 @@ export default function WeeklyPlanner({
     while (writing.current) {
       if (!(await writing.current)) return false;
     }
-    if (!dirtyRef.current) return true;
+    if (!dirtyRef.current) {
+      setNotice(
+        versionSum(latest.current) > 0
+          ? 'Planning déjà enregistré en ligne. Aucune note n’est nécessaire.'
+          : 'Aucune modification à enregistrer. Renseignez les horaires, puis cliquez sur Enregistrer.',
+      );
+      return true;
+    }
     if (loading.current) return false;
     const submitted = latest.current,
       ticket = generation.current,
@@ -499,7 +506,7 @@ export default function WeeklyPlanner({
 
       {loaded && (
         <label>
-          Consigne pour la période
+          Consigne pour la période <small>Facultatif</small>
           <textarea
             disabled={exporting || copying}
             maxLength={1500}
@@ -512,7 +519,7 @@ export default function WeeklyPlanner({
         <button
           type="button"
           className="hr-primary"
-          disabled={busy || !dirty || !loaded}
+          disabled={busy || !loaded || exporting || copying}
           onClick={() => void save()}
         >
           Enregistrer le planning

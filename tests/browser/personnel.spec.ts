@@ -63,16 +63,16 @@ async function setup() {
     );
     return work;
   };
-  async function routes(context: BrowserContext, admin = false) {
+  async function routes(context: BrowserContext, admin = false, expiresAt?: number) {
     if (admin)
       await context.addInitScript(
-        ({ owner }) =>
+        ({ owner, expiresAt }) =>
           localStorage.setItem(
             'sb-blanco-test-auth-token',
             JSON.stringify({
               access_token: 'fake-owner-token',
               refresh_token: 'fake-refresh',
-              expires_at: Math.floor(Date.now() / 1000) + 3600,
+              expires_at: expiresAt ?? Math.floor(Date.now() / 1000) + 3600,
               token_type: 'bearer',
               user: {
                 id: owner,
@@ -82,7 +82,7 @@ async function setup() {
               },
             }),
           ),
-        { owner },
+        { owner, expiresAt },
       );
     await context.route('https://blanco-test.supabase.co/**', async (route) => {
       const request = route.request(),
@@ -628,7 +628,7 @@ test('monthly future planning copies a week and never counts planned work until 
       })
       .click();
     await expect(p.locator('.hr-duration strong')).toHaveText('7 h 30');
-    await p.getByRole('button', { name: 'Valider ces horaires', exact: true }).click();
+    await p.getByRole('button', { name: 'Enregistrer les heures', exact: true }).click();
     await expect(p.getByText('Horaires validés.', { exact: true })).toBeVisible();
     await expect(p.locator('.hr-stats strong').first()).toHaveText('7 h 30');
   } finally {
@@ -894,6 +894,232 @@ test('malformed cached drafts cannot crash hours, absences or future planning an
       ),
     ).toBe(3);
     expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('owner saves new and corrected actual hours with no note or typed correction reason', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await month(p);
+    await p.getByRole('button', { name: 'vendredi 02/01/2026', exact: true }).click();
+    await p.getByLabel('Arrivée — heure', { exact: true }).selectOption('09');
+    await p.getByLabel('Départ — heure', { exact: true }).selectOption('17');
+    await p.getByRole('button', { name: 'Enregistrer les heures', exact: true }).click();
+    await expect(p.getByText('Horaires validés.', { exact: true })).toBeVisible();
+    await p.getByLabel('Départ — heure', { exact: true }).selectOption('18');
+    await p.getByRole('button', { name: 'Enregistrer les heures', exact: true }).click();
+    await expect(p.getByText('Horaires validés.', { exact: true })).toBeVisible();
+    const backup: any = await h.rpc('export_backup', {}, true),
+      day = backup.days.find((d: any) => d.work_date === '2026-01-02');
+    expect(day.approved.minutes).toBe(540);
+    expect(day.approved.note).toBe('');
+    expect(day.review_note).toBe('Correction des horaires par la direction.');
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('future weekly planning saves without any note and manual Save stays usable after autosave', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    await p.goto('http://127.0.0.1:5180/admin/personnel?view=planning');
+    await expect(p.getByLabel('Vue du planning')).toBeVisible();
+    await setDate(p, 'Semaine du lundi', '2030-03-04');
+    await p.getByLabel('Statut — 04/03/2030').selectOption('work');
+    await p.getByLabel('Départ 04/03/2030 — heure', { exact: true }).selectOption('18');
+    await p.getByRole('button', { name: 'Enregistrer le planning', exact: true }).click();
+    await expect(p.getByText(/Planning enregistré automatiquement/)).toBeVisible();
+    await expect(
+      p.getByRole('button', { name: 'Enregistrer le planning', exact: true }),
+    ).toBeEnabled();
+    const before: any = await h.rpc('backup', {}, true, true);
+    await p.getByRole('button', { name: 'Enregistrer le planning', exact: true }).click();
+    await expect(
+      p.getByText('Planning déjà enregistré en ligne. Aucune note n’est nécessaire.', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const after: any = await h.rpc('backup', {}, true, true);
+    expect(after.weeklyPlans).toEqual(before.weeklyPlans);
+    const actual: any = await h.rpc('export_backup', {}, true);
+    expect(actual.days).toHaveLength(0);
+    expect(after.weeklyPlans[0].note).toBe('');
+    expect(after.weeklyPlans[0].days[0].hours.note).toBe('');
+    expect(after.weeklyPlans[0].days[0].hours.minutes).toBe(540);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('Save on a future calendar day stores a planned shift and preserves the rest of that week', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true, Date.parse('2031-01-01T00:00Z') / 1000);
+  const p = await context.newPage();
+  try {
+    await p.clock.setFixedTime(new Date('2030-03-03T10:00Z'));
+    const dash: any = await h.rpc('dashboard', { month: '2030-03' }, true),
+      eid = dash.employees[0].id;
+    const loaded: any = await h.rpc(
+      'get',
+      { employeeId: eid, startDate: '2030-03-04', endDate: '2030-03-10' },
+      true,
+      'personnel_planning_period',
+    );
+    loaded.plans[0].days[1].hours = {
+      kind: 'rest',
+      arrival: '',
+      departure: '',
+      breakStart: '',
+      breakEnd: '',
+      overnight: false,
+      note: '',
+    };
+    await h.rpc(
+      'save',
+      { employeeId: eid, startDate: '2030-03-04', endDate: '2030-03-10', plans: loaded.plans },
+      true,
+      'personnel_planning_period',
+    );
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'lundi 04/03/2030', exact: true }).click();
+    await expect(p.getByLabel('Vue du planning')).toBeVisible();
+    await p.getByRole('button', { name: 'Heures travaillées', exact: true }).click();
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByLabel('Arrivée — heure', { exact: true }).selectOption('09');
+    await p.getByLabel('Départ — heure', { exact: true }).selectOption('17');
+    await expect(p.getByText(/Brouillon prévisionnel conservé sur cet appareil/)).toBeVisible();
+    await expect(
+      p.getByRole('button', { name: 'Enregistrer les horaires prévus', exact: true }),
+    ).toBeEnabled();
+    await p.getByRole('button', { name: 'Enregistrer les horaires prévus', exact: true }).click();
+    await expect(
+      p.getByText(
+        'Horaires prévus enregistrés en ligne. Ils ne sont pas comptabilisés comme des heures travaillées.',
+        { exact: true },
+      ),
+    ).toBeVisible();
+    const backup: any = await h.rpc('export_backup', {}, true);
+    expect(backup.days).toHaveLength(0);
+    const planned: any = await h.rpc('backup', {}, true, true);
+    expect(planned.weeklyPlans[0].days[0].hours.minutes).toBe(480);
+    expect(planned.weeklyPlans[0].days[0].hours.note).toBe('');
+    expect(planned.weeklyPlans[0].days[1].hours.kind).toBe('rest');
+    const report: any = await h.rpc(
+      'create',
+      { employeeId: eid, startDate: '2030-03-01', endDate: '2030-03-31', requestId: randomUUID() },
+      true,
+      'personnel_reporting',
+    );
+    expect(report.report.snapshot.days).toHaveLength(0);
+  } finally {
+    await context.close();
+    await h.db.close();
+  }
+});
+
+test('remove departed employees from the active team, revoke access, keep reports and restore from archives', async ({
+  browser,
+}) => {
+  const h = await setup(),
+    context = await browser.newContext();
+  await h.routes(context, true);
+  const p = await context.newPage();
+  try {
+    const dash: any = await h.rpc('dashboard', { month: '2026-01' }, true),
+      [a, b] = dash.employees;
+    await h.rpc(
+      'day_save',
+      {
+        employeeId: a.id,
+        date: '2026-01-02',
+        version: 0,
+        mode: 'approve',
+        hours: {
+          kind: 'work',
+          arrival: '09:00',
+          departure: '17:00',
+          breakStart: '',
+          breakEnd: '',
+          overnight: false,
+          note: '',
+        },
+      },
+      true,
+    );
+    const report: any = await h.rpc(
+      'create',
+      { employeeId: a.id, startDate: '2026-01-01', endDate: '2026-01-31', requestId: randomUUID() },
+      true,
+      'personnel_reporting',
+    );
+    const access: any = await h.rpc('access_reset', { employeeId: a.id, pin: '482951' }, true),
+      staffSession = 'f'.repeat(64);
+    await h.rpc('employee_login', { link: access.link, pin: '482951', session: staffSession });
+    const before: any = await h.rpc('export_backup', {}, true);
+    await p.goto('http://127.0.0.1:5180/admin/personnel');
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'Informations', exact: true }).click();
+    p.once('dialog', (d) => d.dismiss());
+    await p.getByRole('button', { name: 'Supprimer de l’équipe', exact: true }).click();
+    await expect(
+      p.getByRole('button', { name: 'Supprimer de l’équipe', exact: true }),
+    ).toBeVisible();
+    p.once('dialog', (d) => d.accept());
+    await p.getByRole('button', { name: 'Supprimer de l’équipe', exact: true }).click();
+    await expect(
+      p.getByText(
+        'Employé supprimé de l’équipe active. Ses heures et ses relevés sont conservés.',
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(p.getByRole('button', { name: new RegExp(a.first_name) })).toHaveCount(0);
+    await expect(p.getByRole('button', { name: new RegExp(b.first_name) })).toBeVisible();
+    await expect(
+      h.rpc('employee_month', { session: staffSession, month: '2026-01' }),
+    ).rejects.toThrow(/expiré/);
+    const after: any = await h.rpc('export_backup', {}, true);
+    expect(after.days).toEqual(before.days);
+    expect(after.reports).toEqual(before.reports);
+    expect(
+      (await h.rpc('report_get', { reportId: report.report.id }, true)).report.snapshot.employee.id,
+    ).toBe(a.id);
+    // Removing the last active employee leaves a usable empty team view.
+    await expect(p.locator('.hr-day-editor')).toBeVisible();
+    await p.getByRole('button', { name: 'Informations', exact: true }).click();
+    p.once('dialog', (d) => d.accept());
+    await p.getByRole('button', { name: 'Supprimer de l’équipe', exact: true }).click();
+    await expect(p.getByText(/Aucun employé actif/)).toBeVisible();
+    await p.getByLabel('Anciens employés', { exact: true }).check();
+    await p.getByRole('button', { name: new RegExp(a.first_name) }).click();
+    await p.getByRole('button', { name: 'Informations', exact: true }).click();
+    await p.getByLabel('Employé actif', { exact: true }).check();
+    await p.getByRole('button', { name: 'Enregistrer la fiche', exact: true }).click();
+    await expect(p.getByText('Fiche enregistrée.', { exact: true })).toBeVisible();
+    const restored: any = await h.rpc('export_backup', {}, true);
+    expect(restored.employees.find((e: any) => e.id === a.id).active).toBe(true);
+    expect(restored.days).toEqual(before.days);
+    expect(restored.reports).toEqual(before.reports);
   } finally {
     await context.close();
     await h.db.close();

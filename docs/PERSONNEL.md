@@ -10,7 +10,7 @@ Confidentialité : `/equipe/confidentialite`.
 2. Dans Accès salarié, créer le lien et choisir le PIN. Copier le lien et transmettre le PIN séparément. Remplacer ou révoquer l’accès coupe les anciennes sessions. Archiver un salarié conserve son dossier mais révoque ses accès.
 3. Choisir le mois, toucher une journée et choisir heures/minutes dans les sélecteurs. Les brouillons sont sauvegardés après une courte pause. Les changements de journée attendent la sauvegarde ; une erreur reste visible et permet de recharger explicitement.
 4. Le salarié envoie une proposition. La direction peut approuver, renvoyer avec commentaire ou retirer la proposition. La direction peut aussi saisir directement et valider, ou conserver un brouillon.
-5. Une correction ne remplace jamais les heures approuvées avant validation. La correction directe d’heures validées exige un motif. Les versions concurrentes sont refusées.
+5. Une correction ne remplace jamais les heures approuvées avant validation. La correction directe d’heures validées conserve un motif d’audit, généré automatiquement si le responsable ne renseigne pas de commentaire. Les versions concurrentes sont refusées.
 6. Traiter toutes les propositions avant le relevé définitif. Générer un PDF par salarié ou tous les PDF actifs dans un ZIP. Excel complémentaire disponible. Télécharger les documents puis les transmettre manuellement au comptable ; aucun e-mail n’est envoyé automatiquement.
 
 ## Calcul
@@ -77,3 +77,13 @@ Le bouton **Planning à l’avance** et le lien direct `/admin/personnel?view=pl
 Le calendrier d’heures réelles n’attend plus la lecture des horaires prévus pour s’afficher. Les réponses tardives restent limitées au salarié, à la période et à la session qui les ont demandées. Une protection d’affichage en français permet de réessayer si une autre erreur survient, au lieu d’un écran blanc.
 
 Aucune migration, suppression, conversion automatique de brouillons ou modification des relevés existants n’est nécessaire pour ce correctif. Les règles de validation des heures réelles et de génération des relevés définitifs restent distinctes de la planification.
+
+## Retirer un salarié et enregistrer sans remarque
+
+Dans **Informations**, le bouton **Supprimer de l’équipe** retire le salarié de la liste active après confirmation. Il utilise l’archivage existant, conserve les heures et les relevés, et révoque le lien et les sessions du salarié. Le dossier reste accessible avec **Anciens employés** ; cocher **Employé actif** puis enregistrer permet de le réactiver. Un nouveau lien d’accès doit être créé si nécessaire. Après le retrait, l’application sélectionne le prochain salarié actif, ou affiche une équipe vide si le dernier salarié vient de partir.
+
+Dans **Heures travaillées**, **Enregistrer les heures** valide les horaires réels sans demander de remarque. Lorsqu’une journée déjà validée est corrigée, un motif d’audit français est ajouté automatiquement si le responsable laisse son commentaire vide. Les remarques et consignes restent facultatives. Les commentaires de renvoi d’une demande conservent leur rôle explicatif.
+
+Pour une date future, **Enregistrer les horaires prévus** enregistre une journée dans le planning, en préservant les autres journées de sa semaine et leurs versions. Il ne crée ni ne valide d’heures réelles. Une saisie future incomplète peut être conservée en brouillon local ; l’enregistrement en ligne du planning exige des horaires complets. La préparation hebdomadaire ou mensuelle reste disponible depuis **Planning à l’avance**.
+
+Le bouton **Enregistrer le planning** reste disponible après une sauvegarde automatique. Un clic sans nouvelle modification confirme l’état déjà enregistré et ne crée pas une nouvelle version. Aucune note n’est nécessaire pour l’activer ou sauvegarder des horaires.

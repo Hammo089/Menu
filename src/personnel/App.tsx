@@ -8,7 +8,7 @@ import Profile from './Profile';
 import WeeklyPlanner from './WeeklyPlanner';
 import Reports from './Reports';
 import { clearPersonnelDrafts, type Flush } from './drafts';
-import type { PlanDay } from './planning';
+import type { PlanDay, WeeklyPlan } from './planning';
 import Access from './Access';
 import Absence from './Absence';
 import {
@@ -102,8 +102,10 @@ export default function PersonnelApp() {
     dashboardNumber = useRef(0),
     loadNumber = useRef(0),
     selectedRef = useRef(selected),
+    archivedRef = useRef(archived),
     dirty = useRef(false);
   selectedRef.current = selected;
+  archivedRef.current = archived;
   useEffect(() => {
     document.title = employeeMode ? 'Blanco — Mon espace salarié' : 'Blanco — Gestion du personnel';
     if (location.hash) history.replaceState(null, '', location.pathname);
@@ -191,8 +193,9 @@ export default function PersonnelApp() {
       throw new Error('Données du personnel incomplètes. Réessayez le chargement.');
     setEmployees(r.employees);
     setAllDays(r.days);
-    if (!selectedRef.current && r.employees.length)
-      setSelected(r.employees.find((e: Employee) => e.active)?.id || r.employees[0].id);
+    const visible = r.employees.filter((e: Employee) => archivedRef.current || e.active);
+    if (!visible.some((e: Employee) => e.id === selectedRef.current))
+      setSelected(visible[0]?.id || '');
   }
   async function loadMonth() {
     if ((employeeMode && !session) || (!employeeMode && !selected)) return;
@@ -299,6 +302,11 @@ export default function PersonnelApp() {
     setNewEmployee(false);
     setDate(target);
     setTab('planning');
+  }
+  function plannedSaved(plans: WeeklyPlan[]) {
+    const incoming = plans.flatMap((week) => week.days),
+      keys = new Set(incoming.map((day) => day.date));
+    setPlannedDays((old) => [...old.filter((day) => !keys.has(day.date)), ...incoming]);
   }
   function saved(day: Day) {
     setDays((old) => [...old.filter((d) => d.work_date !== day.work_date), day]);
@@ -584,7 +592,14 @@ export default function PersonnelApp() {
                   <input
                     type="checkbox"
                     checked={archived}
-                    onChange={(e) => setArchived(e.target.checked)}
+                    onChange={async (e) => {
+                      const show = e.target.checked;
+                      if (!(await canLeave(tab === 'planning'))) return;
+                      setArchived(show);
+                      const visible = employees.filter((person) => show || person.active);
+                      if (!visible.some((person) => person.id === selected))
+                        setSelected(visible[0]?.id || '');
+                    }}
                   />
                   Anciens employés
                 </label>
@@ -760,6 +775,7 @@ export default function PersonnelApp() {
                         key={selected + date + editorEpoch}
                         date={date}
                         planned={plannedDays.find((d) => d.date === date)?.hours}
+                        onPlanned={plannedSaved}
                         onOpenPlanning={employeeMode ? undefined : () => void openPlanning()}
                         draftScope={employeeMode ? session : currentOwner.current}
                         onRegisterFlush={registerFlush}
@@ -800,14 +816,7 @@ export default function PersonnelApp() {
                     key={employee.id}
                     employee={employee}
                     initialDate={date}
-                    onPlanSaved={(plans) => {
-                      const incoming = plans.flatMap((w) => w.days),
-                        keys = new Set(incoming.map((d) => d.date));
-                      setPlannedDays((old) => [
-                        ...old.filter((d) => !keys.has(d.date)),
-                        ...incoming,
-                      ]);
-                    }}
+                    onPlanSaved={plannedSaved}
                     draftScope={currentOwner.current}
                     onRegisterFlush={registerFlush}
                     onDirty={(v) => {
@@ -822,11 +831,25 @@ export default function PersonnelApp() {
                     onDirty={(v) => {
                       dirty.current = v;
                     }}
-                    onSaved={() => {
+                    onSaved={(updated) => {
                       dirty.current = false;
-                      setNotice('Fiche enregistrée.');
+                      setEmployees((old) => old.map((e) => (e.id === updated.id ? updated : e)));
+                      setNotice(
+                        updated.active
+                          ? 'Fiche enregistrée.'
+                          : 'Employé supprimé de l’équipe active. Ses heures et ses relevés sont conservés.',
+                      );
+                      if (!updated.active && !archived) {
+                        setSelected(
+                          employees.find((e) => e.id !== updated.id && e.active)?.id || '',
+                        );
+                        setEmployee(null);
+                        setTab('hours');
+                      } else {
+                        setEmployee(updated);
+                        void loadMonth();
+                      }
                       void dashboard();
-                      void loadMonth();
                     }}
                   />
                 ) : tab === 'access' ? (
@@ -950,6 +973,16 @@ export default function PersonnelApp() {
               </>
             )
           )}
+          {!employeeMode &&
+            !loading &&
+            !newEmployee &&
+            employees.length > 0 &&
+            !employees.some((e) => archived || e.active) && (
+              <p className="hr-notice">
+                Aucun employé actif. Ajoutez un employé ou cochez « Anciens employés » pour
+                consulter les archives.
+              </p>
+            )}
           {loading && <p role="status">Chargement du dossier…</p>}
           <footer className="hr-footer">
             <span>Blanco Coffee & More · Grenoble</span>
